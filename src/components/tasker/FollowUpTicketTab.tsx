@@ -362,93 +362,89 @@ export default function FollowUpTicketTab({
         </>
       )}
 
-      {section === "review" && (
-        <>
-          {/* ── Averías (taskList, ya en orden): la app no marca; en Revisión evalúa ── */}
-          {task.faults.length > 0 && (
-            <View style={styles.card}>
-              <FollowUpCardHeader
-                styles={styles}
-                tone="amber"
-                icon="build-outline"
-                title={`${faultLabel} (${progress.total})`}
-              />
-              {/* Sin acciones (solo títulos) no hay avance, como Tabs/Actions.js:223 y :239. */}
-              {progress.total > 0 && (
-                <View style={styles.progress}>
-                  <Text style={styles.progressText}>{formatTaskListProgress(progress)}</Text>
-                  <View style={styles.progressTrack}>
-                    <View style={[styles.progressFill, { width: `${progress.pct}%` }]} />
-                  </View>
-                </View>
-              )}
-              <View style={styles.faultList}>
-                {task.faults.map((fault, index) => (
-                  <FaultRow
-                    key={fault.id ?? `i${index}`}
-                    fault={fault}
-                    stateName={getTaskListStateName(fault, catalog)}
-                    onEvaluate={
-                      canReview && canEvaluateItem(fault) ? () => openEvaluation(fault) : undefined
-                    }
-                    disabled={sending !== null}
-                    styles={styles}
-                  />
-                ))}
-              </View>
-            </View>
-          )}
-
-          {/* ── Comentarios: solo agregar; cerrado (5/6) → solo lectura ── */}
-          <TaskerCommentsCard
-            ref={commentsCardRef}
-            comments={task.comments}
-            onAdd={onAddComment}
-            canAdd={canComment}
-            closedNotice={canComment ? undefined : getClosedTaskNotice(task.stateId)}
-            order={commentOrder}
-            onOrderChange={onCommentOrderChange}
-            resetKey={commentsResetKey}
-            scrollRef={scrollRef}
-            compact
-            revealActionsOnFocus
+      {/* ── Averías (taskList, ya en orden): la app no marca; en Revisión evalúa ── */}
+      {(section === "review" || !canReview) && task.faults.length > 0 && (
+        <View style={styles.card}>
+          <FollowUpCardHeader
+            styles={styles}
+            tone="amber"
+            icon="build-outline"
+            title={`${faultLabel} (${progress.total})`}
           />
-
-          {/* ── Revisión: Completada / Incompleta (solo en 7) ── */}
-          {canReview && (
-            <View style={styles.card}>
-              <FollowUpCardHeader
-                styles={styles}
-                tone="teal"
-                icon="clipboard-outline"
-                title="Revisión"
-              />
-              <Text style={styles.reviewText}>
-                Evalúa las acciones y elige cómo queda el ticket.
-              </Text>
-              <View style={styles.reviewButtons}>
-                <ReviewButton
-                  label={completedName}
-                  icon="checkmark-circle-outline"
-                  toneStyle={styles.reviewBtnSuccess}
-                  busy={sending === "complete"}
-                  disabled={sending !== null}
-                  onPress={confirmComplete}
-                  styles={styles}
-                />
-                <ReviewButton
-                  label={incompleteName}
-                  icon="close-circle-outline"
-                  toneStyle={styles.reviewBtnError}
-                  busy={false}
-                  disabled={sending !== null}
-                  onPress={openIncomplete}
-                  styles={styles}
-                />
+          {/* Sin acciones (solo títulos) no hay avance, como Tabs/Actions.js:223 y :239. */}
+          {progress.total > 0 && (
+            <View style={styles.progress}>
+              <Text style={styles.progressText}>{formatTaskListProgress(progress)}</Text>
+              <View style={styles.progressTrack}>
+                <View style={[styles.progressFill, { width: `${progress.pct}%` }]} />
               </View>
             </View>
           )}
-        </>
+          <View style={styles.faultList}>
+            {task.faults.map((fault, index) => (
+              <FaultRow
+                key={fault.id ?? `i${index}`}
+                fault={fault}
+                stateName={getTaskListStateName(fault, catalog)}
+                onEvaluate={
+                  canReview && canEvaluateItem(fault) ? () => openEvaluation(fault) : undefined
+                }
+                disabled={sending !== null}
+                styles={styles}
+              />
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* ── Comentarios: solo agregar; cerrado (5/6) → solo lectura ── */}
+      <TaskerCommentsCard
+        ref={commentsCardRef}
+        comments={task.comments}
+        onAdd={onAddComment}
+        canAdd={canComment}
+        closedNotice={canComment ? undefined : getClosedTaskNotice(task.stateId)}
+        order={commentOrder}
+        onOrderChange={onCommentOrderChange}
+        resetKey={commentsResetKey}
+        scrollRef={scrollRef}
+        compact
+        revealActionsOnFocus
+      />
+
+      {/* ── Revisión: Completada / Incompleta (solo en 7) ── */}
+      {section === "review" && canReview && (
+        <View style={styles.card}>
+          <FollowUpCardHeader
+            styles={styles}
+            tone="teal"
+            icon="clipboard-outline"
+            title="Revisión"
+          />
+          <Text style={styles.reviewText}>
+            Evalúa las acciones y elige cómo queda el ticket.
+          </Text>
+          <View style={styles.reviewButtons}>
+            <ReviewButton
+              label={completedName}
+              icon="checkmark-circle-outline"
+              toneStyle={styles.reviewBtnSuccess}
+              busy={sending === "complete"}
+              disabled={sending !== null}
+              onPress={confirmComplete}
+              styles={styles}
+            />
+            <ReviewButton
+              label={incompleteName}
+              icon="close-circle-outline"
+              toneStyle={styles.reviewBtnError}
+              busy={false}
+              disabled={sending !== null}
+              onPress={openIncomplete}
+              styles={styles}
+            />
+          </View>
+        </View>
       )}
 
       <TaskerEvaluationSheet

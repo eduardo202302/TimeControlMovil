@@ -5,6 +5,7 @@ import {
   Alert,
   AppState,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   RefreshControl,
@@ -533,6 +534,14 @@ export default function FollowUpView({
   const task = detail?.status === "ready" ? detail.task : null;
   const stateActivities = useMemo(() => (task ? getStateActivities(task.activities) : []), [task]);
   const listTasks = list.status === "ready" ? list.tasks : null;
+  const showReview = task ? canEvaluateTask(task.stateId) : tab === "review";
+  if (tab === "review" && !showReview) setTab("ticket");
+  const tabs = showReview ? TABS : TABS.filter(({ key }) => key !== "review");
+
+  useEffect(() => {
+    Keyboard.dismiss();
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [tab]);
 
   const renderCard: ListRenderItem<TaskerTaskSummary> = ({ item }) => (
     <FollowUpTicketCard
@@ -630,7 +639,7 @@ export default function FollowUpView({
           {/* ── Pestañas fijas ── */}
           <View style={[styles.tabsWrap, isTablet && styles.contentTablet]}>
             <View style={styles.segmented}>
-              {TABS.map(({ key, label, icon }) => {
+              {tabs.map(({ key, label, icon }) => {
                 const active = tab === key;
                 return (
                   <TouchableOpacity
@@ -678,9 +687,7 @@ export default function FollowUpView({
             vez lo hace, el KAV mide 0 de solape y no suma nada.
           */}
           <KeyboardAvoidingView style={styles.flex} behavior="padding" keyboardVerticalOffset={0}>
-            {/* key = pestaña: cada una arranca desde arriba. Las recargas no la remontan. */}
             <ScrollView
-              key={tab}
               ref={scrollRef}
               style={styles.flex}
               contentContainerStyle={[styles.content, isTablet && styles.contentTablet]}
