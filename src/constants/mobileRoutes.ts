@@ -23,6 +23,7 @@ export const VALID_MOBILE_PATHS: Set<string> = new Set([
   "/users",
   "/reportfault",
   "/followup",
+  "/tabletpunch",
 ]);
 
 export const DEFAULT_MOBILE_PATH = "/punchinout";

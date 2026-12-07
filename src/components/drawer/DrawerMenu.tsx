@@ -65,6 +65,7 @@ import {
   useResponsive,
 } from "@/constants/responsive";
 import { SHADOW_LG } from "@/constants/shadows";
+import { TABLET_PUNCH_TEMP_MENU, TABLET_PUNCH_TEMP_MENU_ENABLED } from "@/constants/tabletPunchMock";
 import { TASKER_TEMP_MENU } from "@/constants/taskerMock";
 import { DIALOG_BOX, DIALOG_OVERLAY } from "@/styles/surfaces";
 
@@ -100,6 +101,7 @@ const ICON_MAP: Record<string, keyof typeof Ionicons.glyphMap> = {
   university: "school-outline",
   book: "book-outline",
   tags: "pricetags-outline",
+  "face scan": "scan-outline",
 };
 
 function getIcon(iconName: string): keyof typeof Ionicons.glyphMap {
@@ -748,6 +750,25 @@ const confirmLogout = useCallback(async () => {
               TODO: quitar cuando el backend registre la ruta en el menú. */}
           {taskerEnabled &&
             TASKER_TEMP_MENU.filter(
+              (temp) =>
+                !(menuTree as MenuTree[]).some(
+                  (section) =>
+                    section.parent.path === temp.parent.path ||
+                    section.children.some((child) => child.path === temp.parent.path),
+                ),
+            ).map((section) => (
+              <MenuSection
+                key={section.parent.id}
+                section={section}
+                onNavigate={handleNavigate}
+                pathname={pathname}
+                styles={styles}
+                taskerConfig={taskerConfig}
+              />
+            ))}
+
+          {TABLET_PUNCH_TEMP_MENU_ENABLED &&
+            TABLET_PUNCH_TEMP_MENU.filter(
               (temp) =>
                 !(menuTree as MenuTree[]).some(
                   (section) =>

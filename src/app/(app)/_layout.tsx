@@ -57,6 +57,7 @@ const ROUTE_TITLES: Record<string, string> = {
   "/entities": "Empresa",
   "/unauthorized": "Sin acceso",
   "/followup": "Seguimiento",
+  "/tabletpunch": "Reconocimiento Facial",
 };
 
 export default function AppLayout() {
