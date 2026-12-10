@@ -1,5 +1,16 @@
 import type { MenuTree } from "../../utils/resolveRoute";
-import type { EmployeeOption } from "../utils/adminPunchRules";
+import {
+  MOCK_SCHOOL_USER,
+  MOCK_USER_SCHEDULES,
+  TABLET_MOCK_SCENARIOS,
+  type TabletIdentifyResponse,
+  type TabletLivenessSession,
+  type TabletMockScenarioId,
+  type TabletPunchRequest,
+  type TabletPunchResponse,
+} from "./tabletPunchMockData";
+
+export * from "./tabletPunchMockData";
 
 export const TABLET_PUNCH_TEMP_MENU_ENABLED = __DEV__;
 
@@ -20,37 +31,50 @@ export const TABLET_PUNCH_TEMP_MENU: MenuTree[] = [
 
 export const MOCK_FACE_RESULT: "ok" | "fail" = "ok";
 
+export const MOCK_SCENARIO: TabletMockScenarioId = "inicio-jornada";
+
 const MOCK_FACE_DELAY_MS = 2500;
+const MOCK_NETWORK_DELAY_MS = 400;
 
-export const MOCK_EMPLOYEE: EmployeeOption = {
-  schoolUserId: 1042,
-  fullName: "María Fernández",
-  roleName: "Empleado",
-  code: null,
-  photourl: null,
-  email: null,
-  phone: null,
-};
-
-export const MOCK_EMPLOYEE_INITIALS = "MF";
-
-export const MOCK_PUNCH_TYPE_LABEL = "Inicio Jornada";
-export const MOCK_PUNCH_STATUS = "A Tiempo";
-
-export const MOCK_PROFILE_MOVES = {
-  instruction: "Gira la cabeza a la izquierda",
-  done: 2,
-  total: 3,
-};
-
-export function mockIdentifyByFace(
-  signal: AbortSignal,
-): Promise<EmployeeOption | null> {
+function mockDelay<T>(value: T, ms: number, signal: AbortSignal): Promise<T> {
   return new Promise((resolve) => {
-    const timer = setTimeout(
-      () => resolve(MOCK_FACE_RESULT === "ok" ? MOCK_EMPLOYEE : null),
-      MOCK_FACE_DELAY_MS,
-    );
+    const timer = setTimeout(() => resolve(value), ms);
     signal.addEventListener("abort", () => clearTimeout(timer));
   });
+}
+
+export function mockStartLivenessSession(signal: AbortSignal): Promise<TabletLivenessSession> {
+  return mockDelay(
+    { sessionId: `mock-${MOCK_SCHOOL_USER.id}`, region: "us-east-1", credentials: {} },
+    MOCK_NETWORK_DELAY_MS,
+    signal,
+  );
+}
+
+export function mockIdentifyByFace(
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<TabletIdentifyResponse | null> {
+  return mockDelay(
+    MOCK_FACE_RESULT === "ok"
+      ? {
+          schoolUser: MOCK_SCHOOL_USER,
+          userSchedules: MOCK_USER_SCHEDULES,
+          punchesToday: TABLET_MOCK_SCENARIOS[MOCK_SCENARIO].punchesToday,
+        }
+      : null,
+    MOCK_FACE_DELAY_MS,
+    signal,
+  );
+}
+
+export function mockCreateTabletPunch(
+  request: TabletPunchRequest,
+  signal: AbortSignal,
+): Promise<TabletPunchResponse> {
+  return mockDelay(
+    { success: true, data: { status: TABLET_MOCK_SCENARIOS[MOCK_SCENARIO].status } },
+    MOCK_NETWORK_DELAY_MS,
+    signal,
+  );
 }

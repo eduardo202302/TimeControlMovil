@@ -1,78 +1,101 @@
 import { Ionicons } from "@expo/vector-icons";
-import React, { useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Text,
-  TouchableOpacity,
-  View,
-  type StyleProp,
-  type TextStyle,
-  type ViewStyle,
-} from "react-native";
+import React from "react";
+import { ActivityIndicator, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import SectionIcon from "@/components/ui/SectionIcon";
 import {
+  ERROR_COLOR,
   ERROR_TEXT,
   HEADER_TEXT,
-  ON_PRIMARY,
   PRIMARY_COLOR,
   SECTION_ICON_COLOR,
   SUCCESS_COLOR,
   TEXT_PLACEHOLDER,
-  WARNING_ACCENT,
+  type SectionTone,
 } from "@/constants/colors";
-import { RADIUS_MD, useResponsive } from "@/constants/responsive";
+import { RADIUS_LG, useResponsive } from "@/constants/responsive";
+import { getStatusColor, type PunchCategory } from "../../utils/punchRules";
 import {
-  MOCK_EMPLOYEE_INITIALS,
-  MOCK_PROFILE_MOVES,
-  MOCK_PUNCH_STATUS,
-  MOCK_PUNCH_TYPE_LABEL,
-} from "@/constants/tabletPunchMock";
-import type { EmployeeOption } from "../../utils/adminPunchRules";
-import {
-  AUTO_RETURN_SECONDS,
-  BLOCKED_DETAIL,
   BLOCKED_MESSAGE,
   formatAttempt,
-  formatAutoReturn,
   formatRDClock,
   formatRDMarkedDay,
   formatRemainingAttempts,
   getAttemptNumber,
+  getStatusTint,
+  getTabletHistory,
+  getTabletPunchDetail,
   hasFailedAttempt,
+  NO_ACTION_MESSAGE,
   type TabletPunchFlow,
+  type TabletPunchSession,
 } from "../../utils/tabletPunchRules";
+import TabletDayHistory from "./TabletDayHistory";
 import type { TabletPunchStyles } from "./tabletPunchStyles";
+
+const CATEGORY_ICONS: Record<PunchCategory, keyof typeof Ionicons.glyphMap> = {
+  Jornada: "briefcase-outline",
+  Almuerzo: "restaurant-outline",
+  Break: "cafe-outline",
+};
+
+const ACTION_CHIPS = ["Inicio / Fin Jornada", "Inicio / Fin Almuerzo", "Inicio / Fin Break"];
 
 interface Props {
   flow: TabletPunchFlow;
-  employee: EmployeeOption | null;
-  punchedAt: Date | null;
-  onStart: () => void;
-  onCancel: () => void;
-  onReset: () => void;
+  session: TabletPunchSession | null;
+  onHistoryScroll: () => void;
   styles: TabletPunchStyles;
 }
 
-export default function TabletStatusCard({
-  flow,
-  employee,
-  punchedAt,
-  onStart,
-  onCancel,
-  onReset,
-  styles,
-}: Props) {
+export default function TabletStatusCard({ flow, session, onHistoryScroll, styles }: Props) {
+  const { scale } = useResponsive();
+  const { state } = flow;
+  const history = session && (
+    <TabletDayHistory
+      rows={getTabletHistory(session)}
+      onScrollBeginDrag={onHistoryScroll}
+      styles={styles}
+    />
+  );
+
   return (
-    <View style={styles.statusCard}>
-      {flow.state === "idle" && <IdleBlock flow={flow} onStart={onStart} styles={styles} />}
-      {flow.state === "recognizing" && (
-        <RecognizingBlock flow={flow} onCancel={onCancel} styles={styles} />
-      )}
-      {flow.state === "registered" && employee && punchedAt && (
-        <RegisteredBlock employee={employee} punchedAt={punchedAt} onDone={onReset} styles={styles} />
-      )}
-      {flow.state === "blocked" && <BlockedBlock flow={flow} onReset={onReset} styles={styles} />}
+    <View style={styles.infoCard}>
+      <View style={[styles.infoHead, state === "blocked" && styles.infoHeadBlocked]}>
+        <Head flow={flow} session={session} styles={styles} />
+      </View>
+      <View style={styles.infoBody}>
+        {state === "idle" && <IdleBody flow={flow} styles={styles} />}
+        {state === "recognizing" && <Steps styles={styles} />}
+        {state === "reason" && history}
+        {state === "registered" && session && (
+          <>
+            <RegisteredSummary session={session} styles={styles} />
+            {history}
+          </>
+        )}
+        {state === "noAction" && (
+          <>
+            <Text style={styles.message}>{NO_ACTION_MESSAGE}</Text>
+            {history}
+          </>
+        )}
+        {state === "blocked" && (
+          <View style={styles.banner}>
+            <Ionicons name="warning-outline" size={scale(30)} color={ERROR_TEXT} />
+            <Text style={styles.bannerText}>{BLOCKED_MESSAGE}</Text>
+          </View>
+        )}
+      </View>
     </View>
+  );
+}
+
+function HeadIcon({ tone, children }: { tone: SectionTone; children: React.ReactNode }) {
+  const { scale } = useResponsive();
+  return (
+    <SectionIcon tone={tone} size={scale(40)} radius={RADIUS_LG}>
+      {children}
+    </SectionIcon>
   );
 }
 
@@ -80,210 +103,174 @@ function Pill({
   text,
   box,
   label,
-  icon,
   styles,
 }: {
   text: string;
   box: StyleProp<ViewStyle>;
   label: StyleProp<TextStyle>;
-  icon?: React.ReactNode;
   styles: TabletPunchStyles;
 }) {
   return (
     <View style={[styles.pill, box]}>
-      {icon}
       <Text style={[styles.pillText, label]}>{text}</Text>
     </View>
   );
 }
 
-function TitleIcon({
-  tone,
-  icon,
-}: {
-  tone: "blue" | "green";
-  icon: keyof typeof Ionicons.glyphMap;
-}) {
-  const { scale } = useResponsive();
-  return (
-    <SectionIcon tone={tone} size={scale(36)} radius={RADIUS_MD}>
-      <Ionicons name={icon} size={20} color={SECTION_ICON_COLOR} />
-    </SectionIcon>
-  );
-}
-
-function OutlineButton({
-  text,
-  onPress,
-  styles,
-}: {
-  text: string;
-  onPress: () => void;
-  styles: TabletPunchStyles;
-}) {
-  return (
-    <View style={styles.footer}>
-      <TouchableOpacity style={styles.outlineBtn} onPress={onPress} activeOpacity={0.85}>
-        <Text style={styles.outlineBtnText}>{text}</Text>
-      </TouchableOpacity>
-    </View>
-  );
-}
-
-function IdleBlock({
+function Head({
   flow,
-  onStart,
+  session,
   styles,
 }: {
   flow: TabletPunchFlow;
-  onStart: () => void;
+  session: TabletPunchSession | null;
   styles: TabletPunchStyles;
 }) {
+  const { scale } = useResponsive();
+  const iconSize = scale(22);
+  const action = session?.action;
+
+  if (flow.state === "idle") {
+    return (
+      <>
+        <HeadIcon tone="green">
+          <Ionicons name="camera-outline" size={iconSize} color={SECTION_ICON_COLOR} />
+        </HeadIcon>
+        <Text style={styles.infoHeadText}>
+          Toca la imagen y mira a la cámara. El sistema te reconoce y registra la acción que te
+          toca según tu horario.
+        </Text>
+      </>
+    );
+  }
+  if (flow.state === "blocked") {
+    return (
+      <>
+        <HeadIcon tone="red">
+          <Ionicons name="alert-circle-outline" size={iconSize} color={SECTION_ICON_COLOR} />
+        </HeadIcon>
+        <Text style={[styles.infoTitle, styles.infoTitleError]}>No se pudo registrar</Text>
+        <Pill
+          text={formatAttempt(flow.attempts)}
+          box={styles.pillError}
+          label={styles.pillErrorText}
+          styles={styles}
+        />
+      </>
+    );
+  }
+  if (flow.state === "noAction" && session) {
+    return (
+      <>
+        <HeadIcon tone="blue">
+          <Ionicons name="person-outline" size={iconSize} color={SECTION_ICON_COLOR} />
+        </HeadIcon>
+        <Text style={styles.infoTitle}>{session.person.user.fullName}</Text>
+      </>
+    );
+  }
+  if ((flow.state === "reason" || flow.state === "registered") && action) {
+    const done = flow.state === "registered";
+    return (
+      <>
+        <HeadIcon tone="blue">
+          <Ionicons name={CATEGORY_ICONS[action.category]} size={iconSize} color={SECTION_ICON_COLOR} />
+        </HeadIcon>
+        <Text style={styles.infoTitle}>{action.label}</Text>
+        <Pill
+          text={done ? "Registrado" : "Falta el motivo"}
+          box={done ? styles.pillSuccess : styles.pillWarning}
+          label={done ? styles.pillSuccessText : styles.pillWarningText}
+          styles={styles}
+        />
+      </>
+    );
+  }
   return (
     <>
-      <View style={styles.titleRow}>
-        <TitleIcon tone="blue" icon="camera-outline" />
-        <Text style={styles.title}>Registrar Acceso</Text>
-      </View>
-      <Text style={styles.body}>
-        Toca el botón y mira a la cámara. El sistema te reconoce y marca tu Inicio o Fin de
-        Jornada según la hora.
-      </Text>
+      <HeadIcon tone="blue">
+        <ActivityIndicator color={SECTION_ICON_COLOR} />
+      </HeadIcon>
+      <Text style={styles.infoTitle}>Verificando…</Text>
+      <Pill
+        text={formatAttempt(getAttemptNumber(flow))}
+        box={styles.pillBlue}
+        label={styles.pillBlueText}
+        styles={styles}
+      />
+    </>
+  );
+}
+
+function IdleBody({ flow, styles }: { flow: TabletPunchFlow; styles: TabletPunchStyles }) {
+  const { scale } = useResponsive();
+  return (
+    <>
+      <Text style={styles.caption}>Acciones que se registran según tu horario</Text>
       <View style={styles.chipRow}>
-        <View style={styles.chip}>
-          <Text style={[styles.pillText, styles.textBlue]}>Inicio Jornada</Text>
-        </View>
-        <View style={styles.chip}>
-          <Text style={[styles.pillText, styles.textBlue]}>Fin Jornada</Text>
-        </View>
+        {ACTION_CHIPS.map((chip) => (
+          <View key={chip} style={styles.chip}>
+            <Text style={styles.chipText}>{chip}</Text>
+          </View>
+        ))}
       </View>
       {hasFailedAttempt(flow) && (
         <View style={styles.notice}>
-          <Ionicons name="alert-circle-outline" size={22} color={WARNING_ACCENT} />
+          <Ionicons name="alert-circle-outline" size={scale(24)} color={ERROR_COLOR} />
           <Text style={styles.noticeText}>{formatRemainingAttempts(flow.attempts)}</Text>
         </View>
       )}
-      <View style={styles.footer}>
-        <TouchableOpacity style={styles.primaryBtn} onPress={onStart} activeOpacity={0.85}>
-          <Ionicons name="scan-outline" size={26} color={ON_PRIMARY} />
-          <Text style={styles.primaryBtnText}>Iniciar reconocimiento</Text>
-        </TouchableOpacity>
-      </View>
     </>
   );
 }
 
-function RecognizingBlock({
-  flow,
-  onCancel,
-  styles,
-}: {
-  flow: TabletPunchFlow;
-  onCancel: () => void;
-  styles: TabletPunchStyles;
-}) {
-  const progress = `${(MOCK_PROFILE_MOVES.done / MOCK_PROFILE_MOVES.total) * 100}%` as const;
+function Steps({ styles }: { styles: TabletPunchStyles }) {
+  const { scale } = useResponsive();
+  const iconSize = scale(24);
   return (
     <>
-      <View style={styles.titleRowSpread}>
-        <Text style={styles.title}>Verificando…</Text>
-        <Pill
-          text={formatAttempt(getAttemptNumber(flow))}
-          box={[styles.badge, styles.badgeBlue]}
-          label={styles.textBlue}
-          styles={styles}
-        />
+      <View style={[styles.step, styles.stepDone]}>
+        <Ionicons name="checkmark-circle-outline" size={iconSize} color={SUCCESS_COLOR} />
+        <Text style={styles.stepLabel}>Rostro detectado</Text>
       </View>
-      <View style={styles.steps}>
-        <View style={[styles.step, styles.stepDone]}>
-          <Ionicons name="checkmark-circle-outline" size={26} color={SUCCESS_COLOR} />
-          <Text style={styles.stepLabel}>Rostro detectado</Text>
+      <View style={[styles.step, styles.stepActive]}>
+        <View style={styles.stepHead}>
+          <ActivityIndicator color={PRIMARY_COLOR} />
+          <Text style={styles.stepLabel}>Prueba de luz</Text>
+          <Text style={styles.stepValue}>En curso</Text>
         </View>
-        <View style={[styles.step, styles.stepActive]}>
-          <View style={styles.stepHead}>
-            <ActivityIndicator color={PRIMARY_COLOR} />
-            <Text style={styles.stepLabel}>Movimientos de perfil</Text>
-            <Text style={styles.stepValue}>
-              {`${MOCK_PROFILE_MOVES.done} de ${MOCK_PROFILE_MOVES.total}`}
-            </Text>
-          </View>
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: progress }]} />
-          </View>
-        </View>
-        <View style={[styles.step, styles.stepPending]}>
-          <Ionicons name="ellipse-outline" size={26} color={TEXT_PLACEHOLDER} />
-          <Text style={[styles.stepLabel, styles.stepLabelPending]}>Identificación</Text>
+        <View style={styles.progressTrack}>
+          <View style={styles.progressFill} />
         </View>
       </View>
-      <OutlineButton text="Cancelar" onPress={onCancel} styles={styles} />
+      {["Identificación", "Acción según tu horario"].map((label) => (
+        <View key={label} style={[styles.step, styles.stepPending]}>
+          <Ionicons name="ellipse-outline" size={iconSize} color={TEXT_PLACEHOLDER} />
+          <Text style={[styles.stepLabel, styles.stepLabelPending]}>{label}</Text>
+        </View>
+      ))}
     </>
   );
 }
 
-function RegisteredBlock({
-  employee,
-  punchedAt,
-  onDone,
+function RegisteredSummary({
+  session,
   styles,
 }: {
-  employee: EmployeeOption;
-  punchedAt: Date;
-  onDone: () => void;
+  session: TabletPunchSession;
   styles: TabletPunchStyles;
 }) {
-  const [secondsLeft, setSecondsLeft] = useState(AUTO_RETURN_SECONDS);
-  const { time, period } = formatRDClock(punchedAt);
-
-  useEffect(() => {
-    const timer = setInterval(() => setSecondsLeft((s) => Math.max(s - 1, 0)), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    if (secondsLeft === 0) onDone();
-  }, [secondsLeft, onDone]);
+  const { scale } = useResponsive();
+  const { action, result } = session;
+  if (!action || !result) return null;
+  const { time, period } = formatRDClock(result.punchedAt);
+  const detail = getTabletPunchDetail(session);
 
   return (
     <>
-      <View style={styles.titleRow}>
-        <TitleIcon tone="green" icon="checkmark" />
-        <Text style={[styles.title, styles.titleSuccess]}>Acceso registrado</Text>
-      </View>
-      <View style={styles.employee}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>{MOCK_EMPLOYEE_INITIALS}</Text>
-        </View>
-        <View style={styles.employeeInfo}>
-          <Text style={styles.employeeName}>{employee.fullName}</Text>
-          <Text style={styles.employeeMeta}>
-            {`ID ${employee.schoolUserId} · ${employee.roleName}`}
-          </Text>
-        </View>
-      </View>
-      <View style={styles.grid}>
-        <View style={styles.gridCell}>
-          <Text style={styles.gridLabel}>Tipo</Text>
-          <Pill
-            text={MOCK_PUNCH_TYPE_LABEL}
-            box={styles.pillBlue}
-            label={styles.textBlue}
-            styles={styles}
-          />
-        </View>
-        <View style={styles.gridCell}>
-          <Text style={styles.gridLabel}>Estado</Text>
-          <Pill
-            text={MOCK_PUNCH_STATUS}
-            box={styles.pillGreen}
-            label={styles.textGreen}
-            styles={styles}
-          />
-        </View>
-      </View>
       <View style={styles.punchCard}>
         <View style={styles.punchIcon}>
-          <Ionicons name="time-outline" size={30} color={HEADER_TEXT} />
+          <Ionicons name="time-outline" size={scale(28)} color={HEADER_TEXT} />
         </View>
         <View style={styles.punchInfo}>
           <Text style={styles.punchLabel}>Hora del ponche</Text>
@@ -291,50 +278,33 @@ function RegisteredBlock({
             <Text style={styles.punchTime}>{time}</Text>
             <Text style={styles.punchPeriod}>{period}</Text>
           </View>
-          <Pill
-            text={`Marcado · ${formatRDMarkedDay(punchedAt)}`}
-            box={[styles.pillGreen, styles.punchPill]}
-            label={[styles.textGreen, styles.punchPillText]}
-            icon={<Ionicons name="checkmark" size={14} color={SUCCESS_COLOR} />}
-            styles={styles}
-          />
+          <Text style={styles.punchDate}>{formatRDMarkedDay(result.punchedAt)}</Text>
         </View>
       </View>
-      <View style={styles.footer}>
-        <Text style={styles.countdown}>{formatAutoReturn(secondsLeft)}</Text>
-      </View>
-    </>
-  );
-}
-
-function BlockedBlock({
-  flow,
-  onReset,
-  styles,
-}: {
-  flow: TabletPunchFlow;
-  onReset: () => void;
-  styles: TabletPunchStyles;
-}) {
-  return (
-    <>
-      <View style={styles.titleRowSpread}>
-        <Text style={[styles.title, styles.titleError]}>No se pudo registrar</Text>
-        <Pill
-          text={formatAttempt(getAttemptNumber(flow))}
-          box={[styles.badge, styles.badgeRed]}
-          label={styles.textRed}
-          styles={styles}
-        />
-      </View>
-      <View style={styles.banner}>
-        <Ionicons name="warning-outline" size={30} color={ERROR_TEXT} />
-        <View style={styles.bannerBody}>
-          <Text style={styles.bannerTitle}>{BLOCKED_MESSAGE}</Text>
-          <Text style={styles.bannerText}>{BLOCKED_DETAIL}</Text>
+      <View style={styles.grid}>
+        <View style={styles.gridCell}>
+          <Text style={styles.gridLabel}>Tipo</Text>
+          <View style={[styles.cellPill, styles.cellPillBlue]}>
+            <Text style={[styles.cellPillText, styles.pillBlueText]}>{action.category}</Text>
+          </View>
         </View>
+        <View style={styles.gridCell}>
+          <Text style={styles.gridLabel}>Estado</Text>
+          <View style={[styles.cellPill, { backgroundColor: getStatusTint(result.status) }]}>
+            <Text style={[styles.cellPillText, { color: getStatusColor(result.status) }]}>
+              {result.status}
+            </Text>
+          </View>
+        </View>
+        {detail && (
+          <View style={styles.gridCell}>
+            <Text style={styles.gridLabel}>{detail.label}</Text>
+            <Text style={[styles.detailValue, detail.label === "Tardanza" && styles.detailLate]}>
+              {detail.value}
+            </Text>
+          </View>
+        )}
       </View>
-      <OutlineButton text="Volver al inicio" onPress={onReset} styles={styles} />
     </>
   );
 }

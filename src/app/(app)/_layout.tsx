@@ -23,6 +23,7 @@ import { RADIUS_MD, useResponsive } from "@/constants/responsive";
 import { SHADOW_MD } from "@/constants/shadows";
 import DrawerMenu from "../../components/drawer/DrawerMenu";
 import CompanySelector from "../../components/login/CompanySelector";
+import TabletPunchHeader from "../../components/tabletpunch/TabletPunchHeader";
 import { useSchoolStore } from "../../../store/useSchoolStore";
 import { getTaskerReportTitle, TASKER_REPORT_PATH } from "../../utils/taskerRules";
 import {
@@ -80,6 +81,7 @@ export default function AppLayout() {
   // Reportar toma el failureReportMenuLabel de Tasker, igual que su opción del menú.
   const taskerConfig = useSchoolStore((state) => state.taskerConfig);
   const isReport = pathname === TASKER_REPORT_PATH;
+  const isTabletPunch = pathname === "/tabletpunch";
   const title = isReport
     ? getTaskerReportTitle(taskerConfig)
     : (ROUTE_TITLES[pathname] ?? "Time Flow");
@@ -160,33 +162,37 @@ export default function AppLayout() {
       <StatusBar barStyle="light-content" />
 
       {/* Header compartido */}
-      <View style={styles.header}>
-        <TouchableOpacity
-          onPress={() => setDrawerVisible(true)}
-          style={styles.menuBtn}
-          activeOpacity={0.7}
-        >
-          <Ionicons name="menu" size={24} color={HEADER_TEXT} />
-        </TouchableOpacity>
-        {isReport ? (
-          <View style={styles.headerTitleBlock}>
-            <Text style={[styles.headerTitle, styles.headerTitleWithSubtitle]} numberOfLines={1}>
-              {title}
-            </Text>
-            {/* Línea reservada siempre en Reportar: el header no salta cuando aparece. */}
-            <View style={styles.headerSubtitleSlot}>
-              {!!subtitle && (
-                <Text style={styles.headerSubtitle} numberOfLines={1} ellipsizeMode="tail">
-                  {subtitle}
-                </Text>
-              )}
+      {isTabletPunch ? (
+        <TabletPunchHeader onMenu={() => setDrawerVisible(true)} />
+      ) : (
+        <View style={styles.header}>
+          <TouchableOpacity
+            onPress={() => setDrawerVisible(true)}
+            style={styles.menuBtn}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="menu" size={24} color={HEADER_TEXT} />
+          </TouchableOpacity>
+          {isReport ? (
+            <View style={styles.headerTitleBlock}>
+              <Text style={[styles.headerTitle, styles.headerTitleWithSubtitle]} numberOfLines={1}>
+                {title}
+              </Text>
+              {/* Línea reservada siempre en Reportar: el header no salta cuando aparece. */}
+              <View style={styles.headerSubtitleSlot}>
+                {!!subtitle && (
+                  <Text style={styles.headerSubtitle} numberOfLines={1} ellipsizeMode="tail">
+                    {subtitle}
+                  </Text>
+                )}
+              </View>
             </View>
-          </View>
-        ) : (
-          <Text style={styles.headerTitle}>{title}</Text>
-        )}
-        <View style={styles.headerSpacer} />
-      </View>
+          ) : (
+            <Text style={styles.headerTitle}>{title}</Text>
+          )}
+          <View style={styles.headerSpacer} />
+        </View>
+      )}
 
       {/* Contenido de cada pantalla — se remonta al cambiar de empresa */}
       <Slot key={activeSchoolId ?? "none"} />

@@ -1,6 +1,48 @@
-import { toRD, WEEK_DAYS } from "./punchRules";
+import type { TodayHoliday, UserSchedule } from "../../types/typeStore/SchoolStoreType";
+import { getBreakWindowConfig } from "../constants/breakWindow";
+import {
+  DANGER_TINT_BACKGROUND,
+  ERROR_COLOR,
+  SUCCESS_TINT_BACKGROUND,
+  WARNING_ACCENT,
+  WARNING_TINT_BACKGROUND,
+} from "../constants/colors";
+import type {
+  TabletIdentifyResponse,
+  TabletPunchResponse,
+  TabletSchoolUser,
+} from "../constants/tabletPunchMockData";
+import { ADMIN_PUNCH_TYPE_MAP } from "./adminPunchRules";
+import {
+  getNextPunchKind,
+  getVisiblePunchCategories,
+  PUNCH_TYPE_LABELS,
+  type PunchKind,
+  type PunchVisibilityInput,
+} from "./punchActionRules";
+import {
+  formatLateDuration,
+  getButtonVisibilityMinutes,
+  getLateMinutes,
+  getScheduleForDay,
+  getStatusColor,
+  isApplyFlagEnabled,
+  parseBackendDate,
+  resolvePunchTypeForApi,
+  toRD,
+  WEEK_DAYS,
+  type PunchCategory,
+  type PunchEvent,
+  type Tag,
+} from "./punchRules";
 
-export type TabletPunchState = "idle" | "recognizing" | "registered" | "blocked";
+export type TabletPunchState =
+  | "idle"
+  | "recognizing"
+  | "reason"
+  | "registered"
+  | "noAction"
+  | "blocked";
 
 export interface TabletPunchFlow {
   state: TabletPunchState;
@@ -8,9 +50,10 @@ export interface TabletPunchFlow {
 }
 
 export const MAX_FACE_ATTEMPTS = 2;
-export const AUTO_RETURN_SECONDS = 5;
-export const BLOCKED_MESSAGE = "Comuníquese con ADM";
-export const BLOCKED_DETAIL = `Ya usaste los ${MAX_FACE_ATTEMPTS} intentos. No se puede registrar tu acceso desde esta tableta.`;
+export const AUTO_RETURN_SECONDS = 30;
+export const BLOCKED_MESSAGE =
+  "No pudimos validar tu identidad después de varios intentos. Por favor, comunícate con el administrador para continuar.";
+export const NO_ACTION_MESSAGE = "No hay acciones disponibles en este momento según tu horario.";
 
 export const INITIAL_TABLET_PUNCH_FLOW: TabletPunchFlow = { state: "idle", attempts: 0 };
 
@@ -44,25 +87,13 @@ export function canStartRecognition(flow: TabletPunchFlow): boolean {
   return flow.state === "idle";
 }
 
-export function startRecognition(flow: TabletPunchFlow): TabletPunchFlow {
-  return canStartRecognition(flow) ? { ...flow, state: "recognizing" } : flow;
-}
-
-export function resolveRecognition(flow: TabletPunchFlow, ok: boolean): TabletPunchFlow {
-  if (flow.state !== "recognizing") return flow;
-  if (ok) return { state: "registered", attempts: 0 };
+function failAttempt(flow: TabletPunchFlow): TabletPunchFlow {
   const attempts = flow.attempts + 1;
   return { state: attempts >= MAX_FACE_ATTEMPTS ? "blocked" : "idle", attempts };
 }
 
-export function cancelRecognition(flow: TabletPunchFlow): TabletPunchFlow {
-  return flow.state === "recognizing" ? { ...flow, state: "idle" } : flow;
-}
-
-export function resetFlow(flow: TabletPunchFlow): TabletPunchFlow {
-  return flow.state === "registered" || flow.state === "blocked"
-    ? INITIAL_TABLET_PUNCH_FLOW
-    : flow;
+export function canReturnToIdle(flow: TabletPunchFlow): boolean {
+  return flow.state === "registered" || flow.state === "noAction" || flow.state === "blocked";
 }
 
 export function hasFailedAttempt(flow: TabletPunchFlow): boolean {
@@ -84,15 +115,11 @@ export function formatRemainingAttempts(attempts: number): string {
     : `No te reconocimos. Te quedan ${left} intentos.`;
 }
 
-export function formatAutoReturn(seconds: number): string {
-  return `Volviendo al inicio en ${seconds} s`;
-}
-
 export function formatRDClock(date: Date): { time: string; period: "a. m." | "p. m." } {
-  const { hours, minutes } = toRD(date);
+  const { hours, minutes, seconds } = toRD(date);
   const h12 = hours % 12 === 0 ? 12 : hours % 12;
   return {
-    time: `${h12}:${String(minutes).padStart(2, "0")}`,
+    time: `${h12}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`,
     period: hours < 12 ? "a. m." : "p. m.",
   };
 }
@@ -105,4 +132,238 @@ export function formatRDLongDate(date: Date): string {
 export function formatRDMarkedDay(date: Date): string {
   const { weekDay, day, month } = toRD(date);
   return `${WEEK_DAYS[weekDay]} ${day} ${MONTHS[month].slice(0, 3)}.`;
+}
+
+export const TABLET_ACTION_PRIORITY: PunchCategory[] = ["Jornada", "Almuerzo", "Break"];
+
+export interface TabletAction {
+  category: PunchCategory;
+  kind: PunchKind;
+  type: string;
+  label: string;
+  requiresReason: boolean;
+}
+
+export function buildTabletPunchInput({
+  now,
+  userSchedules,
+  punchesToday,
+  companySettings,
+  userSettings,
+  holiday,
+}: {
+  now: Date;
+  userSchedules: UserSchedule[];
+  punchesToday: PunchEvent[];
+  companySettings: Record<string, unknown> | null | undefined;
+  userSettings: Record<string, unknown> | null | undefined;
+  holiday: TodayHoliday | null;
+}): PunchVisibilityInput {
+  return {
+    now,
+    schedule: getScheduleForDay(userSchedules, now),
+    punches: punchesToday,
+    permissions: [],
+    holiday,
+    buttonVisibility: getButtonVisibilityMinutes(companySettings),
+    breakConfig: getBreakWindowConfig(companySettings),
+    applyLunch: isApplyFlagEnabled(companySettings, userSettings, "isApplyLunch"),
+    applyBreak: isApplyFlagEnabled(companySettings, userSettings, "isApplyBreak"),
+  };
+}
+
+export function resolveTabletAction(
+  input: PunchVisibilityInput & { hasBreakTags: boolean },
+): TabletAction | null {
+  const visible = getVisiblePunchCategories(input);
+  const category = TABLET_ACTION_PRIORITY.find((c) => visible.includes(c));
+  if (!category) return null;
+  const kind = getNextPunchKind(input.punches, category);
+  const type = resolvePunchTypeForApi(
+    ADMIN_PUNCH_TYPE_MAP[category][kind],
+    input.punches,
+    input.permissions,
+    input.now,
+  );
+  return {
+    category,
+    kind,
+    type,
+    label: PUNCH_TYPE_LABELS[type] ?? type,
+    requiresReason: type === ADMIN_PUNCH_TYPE_MAP.Break.inicio && input.hasBreakTags,
+  };
+}
+
+export interface TabletPunchResult {
+  status: string;
+  punchedAt: Date;
+}
+
+export interface TabletPunchSession {
+  person: TabletSchoolUser;
+  userSchedules: UserSchedule[];
+  punchesToday: PunchEvent[];
+  action: TabletAction | null;
+  reason: Tag | null;
+  result: TabletPunchResult | null;
+}
+
+export interface TabletPunchMachine {
+  flow: TabletPunchFlow;
+  session: TabletPunchSession | null;
+}
+
+export const INITIAL_TABLET_PUNCH_MACHINE: TabletPunchMachine = {
+  flow: INITIAL_TABLET_PUNCH_FLOW,
+  session: null,
+};
+
+export type TabletPunchEvent =
+  | { type: "start" }
+  | { type: "cancel" }
+  | { type: "fail" }
+  | { type: "identified"; identity: TabletIdentifyResponse; action: TabletAction | null }
+  | { type: "punched"; result: TabletPunchResult; reason?: Tag }
+  | { type: "punchFailed" }
+  | { type: "reset" };
+
+function nextStateAfterIdentify(action: TabletAction | null): TabletPunchState {
+  if (!action) return "noAction";
+  return action.requiresReason ? "reason" : "recognizing";
+}
+
+export function reduceTabletPunch(
+  machine: TabletPunchMachine,
+  event: TabletPunchEvent,
+): TabletPunchMachine {
+  const { flow, session } = machine;
+  switch (event.type) {
+    case "start":
+      return canStartRecognition(flow)
+        ? { flow: { ...flow, state: "recognizing" }, session: null }
+        : machine;
+    case "cancel":
+      if (flow.state === "recognizing") return { flow: { ...flow, state: "idle" }, session: null };
+      return flow.state === "reason" ? INITIAL_TABLET_PUNCH_MACHINE : machine;
+    case "fail":
+      if (flow.state !== "recognizing" || session) return machine;
+      return { flow: failAttempt(flow), session: null };
+    case "identified":
+      if (flow.state !== "recognizing" || session) return machine;
+      return {
+        flow: { state: nextStateAfterIdentify(event.action), attempts: flow.attempts },
+        session: {
+          person: event.identity.schoolUser,
+          userSchedules: event.identity.userSchedules,
+          punchesToday: event.identity.punchesToday,
+          action: event.action,
+          reason: null,
+          result: null,
+        },
+      };
+    case "punched": {
+      if (!session?.action || session.result) return machine;
+      const registered = { state: "registered" as const, attempts: 0 };
+      if (flow.state === "recognizing" && !session.action.requiresReason) {
+        return { flow: registered, session: { ...session, result: event.result } };
+      }
+      if (flow.state === "reason" && event.reason) {
+        return {
+          flow: registered,
+          session: { ...session, reason: event.reason, result: event.result },
+        };
+      }
+      return machine;
+    }
+    case "punchFailed":
+      if (!session?.action || session.result) return machine;
+      if (flow.state !== "recognizing" && flow.state !== "reason") return machine;
+      return { flow: failAttempt(flow), session: null };
+    case "reset":
+      return canReturnToIdle(flow) ? INITIAL_TABLET_PUNCH_MACHINE : machine;
+  }
+}
+
+export function isTabletPunchRejected(response: TabletPunchResponse): boolean {
+  return !response.success || response.data.status === "Error de Imagen";
+}
+
+export function getInitials(fullName: string): string {
+  return fullName
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => word.charAt(0).toUpperCase())
+    .join("");
+}
+
+export function formatPersonMeta(person: TabletSchoolUser): string {
+  return `ID ${person.id} · ${person.role.name}`;
+}
+
+function formatRDClockLine(date: Date): string {
+  const { time, period } = formatRDClock(date);
+  return `${time} ${period}`;
+}
+
+export function getDisplayStatus(punch: Pick<PunchEvent, "status">): string {
+  return punch.status || "A Tiempo";
+}
+
+export function getStatusTint(status: string): string {
+  const color = getStatusColor(status);
+  if (color === ERROR_COLOR) return DANGER_TINT_BACKGROUND;
+  if (color === WARNING_ACCENT) return WARNING_TINT_BACKGROUND;
+  return SUCCESS_TINT_BACKGROUND;
+}
+
+function getNewPunch(session: TabletPunchSession): PunchEvent | null {
+  if (!session.action || !session.result) return null;
+  return {
+    id: 0,
+    type: session.action.type,
+    status: session.result.status,
+    createdDate: session.result.punchedAt.toISOString(),
+    tagId: session.reason?.id,
+  };
+}
+
+export interface TabletPunchDetail {
+  label: string;
+  value: string;
+}
+
+export function getTabletPunchDetail(session: TabletPunchSession): TabletPunchDetail | null {
+  const punch = getNewPunch(session);
+  if (!punch) return null;
+  const late = getLateMinutes(punch, session.userSchedules, getDisplayStatus(punch));
+  if (late != null && late > 0) return { label: "Tardanza", value: formatLateDuration(late) };
+  if (punch.type === ADMIN_PUNCH_TYPE_MAP.Break.inicio && session.reason) {
+    return { label: "Motivo", value: session.reason.name };
+  }
+  return null;
+}
+
+export interface TabletHistoryRow {
+  key: string;
+  label: string;
+  time: string;
+  status: string;
+  isNew: boolean;
+}
+
+export function getTabletHistory(session: TabletPunchSession): TabletHistoryRow[] {
+  const fresh = getNewPunch(session);
+  const punches = fresh ? [...session.punchesToday, fresh] : session.punchesToday;
+  return punches
+    .map((punch) => ({ punch, at: parseBackendDate(String(punch.createdDate ?? "")) }))
+    .filter((row): row is { punch: PunchEvent; at: Date } => row.at !== null)
+    .sort((a, b) => b.at.getTime() - a.at.getTime())
+    .map(({ punch, at }) => ({
+      key: punch === fresh ? "new" : String(punch.id),
+      label: PUNCH_TYPE_LABELS[punch.type] ?? punch.type,
+      time: formatRDClockLine(at),
+      status: getDisplayStatus(punch),
+      isNew: punch === fresh,
+    }));
 }

@@ -1,73 +1,143 @@
 import { Ionicons } from "@expo/vector-icons";
 import React from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, TouchableOpacity, View, type StyleProp, type TextStyle } from "react-native";
+import { HEADER_TEXT, ONLINE_DOT } from "@/constants/colors";
+import { useResponsive } from "@/constants/responsive";
+import type { Tag } from "../../utils/punchRules";
 import {
-  DANGER_TINT_BORDER,
-  ON_PRIMARY_MUTED,
-  ONLINE_DOT,
-  PRIMARY_TINT_BORDER,
-} from "@/constants/colors";
-import { MOCK_PROFILE_MOVES } from "@/constants/tabletPunchMock";
-import type { TabletPunchState } from "../../utils/tabletPunchRules";
+  hasFailedAttempt,
+  type TabletPunchFlow,
+  type TabletPunchSession,
+} from "../../utils/tabletPunchRules";
+import TabletAutoReturn from "./TabletAutoReturn";
+import TabletPersonCard from "./TabletPersonCard";
+import TabletReasonPicker from "./TabletReasonPicker";
 import type { TabletPunchStyles } from "./tabletPunchStyles";
 
-const BAND: Record<
-  TabletPunchState,
-  { icon: keyof typeof Ionicons.glyphMap; color: string; text: string }
-> = {
-  idle: {
-    icon: "scan-outline",
-    color: PRIMARY_TINT_BORDER,
-    text: "Toca «Iniciar reconocimiento» y mira a la cámara",
-  },
-  recognizing: {
-    icon: "arrow-back-outline",
-    color: PRIMARY_TINT_BORDER,
-    text: MOCK_PROFILE_MOVES.instruction,
-  },
-  registered: { icon: "checkmark-circle-outline", color: ONLINE_DOT, text: "Rostro reconocido" },
-  blocked: {
-    icon: "alert-circle-outline",
-    color: DANGER_TINT_BORDER,
-    text: "No se pudo reconocer tu rostro",
-  },
-};
-
 interface Props {
-  state: TabletPunchState;
+  flow: TabletPunchFlow;
+  session: TabletPunchSession | null;
+  tags: Tag[];
+  countdownKey: number;
+  onStart: () => void;
+  onCancel: () => void;
+  onPickReason: (tag: Tag) => void;
+  onAutoReturn: () => void;
   styles: TabletPunchStyles;
 }
 
-export default function TabletCameraPane({ state, styles }: Props) {
-  const ovalStyle = {
-    idle: styles.ovalIdle,
-    recognizing: styles.ovalRecognizing,
-    registered: styles.ovalRegistered,
-    blocked: styles.ovalBlocked,
-  }[state];
-  const band = BAND[state];
+export default function TabletCameraPane({
+  flow,
+  session,
+  tags,
+  countdownKey,
+  onStart,
+  onCancel,
+  onPickReason,
+  onAutoReturn,
+  styles,
+}: Props) {
+  const { scale } = useResponsive();
+  const { state } = flow;
+  const isIdle = state === "idle";
+  const recognized = state === "registered" || state === "noAction";
+
+  const ovalStyle =
+    state === "recognizing"
+      ? styles.ovalRecognizing
+      : state === "blocked"
+        ? styles.ovalBlocked
+        : hasFailedAttempt(flow)
+          ? styles.ovalFailed
+          : styles.ovalIdle;
+
+  const cancelButton = (
+    <TouchableOpacity
+      style={styles.bandButton}
+      onPress={onCancel}
+      activeOpacity={0.85}
+      accessibilityRole="button"
+    >
+      <Text style={styles.bandButtonText}>Cancelar</Text>
+    </TouchableOpacity>
+  );
+
+  const bandText = (title: string, subtitle: string, subtitleStyle?: StyleProp<TextStyle>) => (
+    <View style={styles.bandText}>
+      <Text style={styles.bandTitle}>{title}</Text>
+      <Text style={[styles.bandSubtitle, subtitleStyle]}>{subtitle}</Text>
+    </View>
+  );
 
   return (
-    <View style={styles.camera}>
+    <Pressable
+      style={styles.camera}
+      onPress={onStart}
+      disabled={!isIdle}
+      accessible={isIdle}
+      accessibilityRole={isIdle ? "button" : undefined}
+      accessibilityLabel={isIdle ? "Registrar Acceso" : undefined}
+    >
       <View style={styles.cameraChip}>
-        <Ionicons name="camera-outline" size={16} color={ON_PRIMARY_MUTED} />
+        <Ionicons name="camera-outline" size={scale(16)} color={ONLINE_DOT} />
         <Text style={styles.cameraChipText}>Cámara frontal</Text>
       </View>
-      <View style={[styles.oval, ovalStyle]}>
-        <View style={styles.head} />
-        <View style={styles.shoulders} />
-      </View>
-      <View style={styles.cameraBand}>
-        <Ionicons name={band.icon} size={32} color={band.color} />
-        <Text style={styles.cameraBandText}>{band.text}</Text>
-        {state === "recognizing" && (
-          <View style={styles.cameraBandPill}>
-            <Text style={styles.cameraBandPillText}>
-              {`Movimiento ${MOCK_PROFILE_MOVES.done} de ${MOCK_PROFILE_MOVES.total}`}
-            </Text>
-          </View>
-        )}
-      </View>
-    </View>
+
+      {state === "reason" && session ? (
+        <TabletReasonPicker person={session.person} tags={tags} onPick={onPickReason} styles={styles} />
+      ) : recognized && session ? (
+        <TabletPersonCard person={session.person} styles={styles} />
+      ) : (
+        <View style={[styles.oval, ovalStyle]}>
+          <View style={styles.head} />
+          <View style={styles.shoulders} />
+        </View>
+      )}
+
+      {isIdle && (
+        <View style={[styles.band, styles.bandIdle]}>
+          <Ionicons name="hand-left-outline" size={scale(34)} color={HEADER_TEXT} />
+          {bandText(
+            "Toca la imagen para Registrar Acceso",
+            "Mira de frente a la cámara",
+            styles.bandSubtitleIdle,
+          )}
+        </View>
+      )}
+      {state === "recognizing" && (
+        <View style={styles.band}>
+          {bandText(
+            "Mantén el rostro dentro del óvalo",
+            "La pantalla cambiará de color unos segundos",
+            styles.bandSubtitleRecognizing,
+          )}
+          {cancelButton}
+        </View>
+      )}
+      {state === "reason" && (
+        <View style={styles.band}>
+          <Text style={styles.bandLine}>Toca un motivo para registrar tu Break</Text>
+          {cancelButton}
+        </View>
+      )}
+      {recognized && (
+        <View style={styles.band}>
+          <Ionicons name="checkmark-circle-outline" size={scale(30)} color={ONLINE_DOT} />
+          {bandText("Rostro reconocido", "Toca la pantalla para volver al inicio")}
+          <TabletAutoReturn key={countdownKey} onDone={onAutoReturn} style={styles.bandCount} />
+        </View>
+      )}
+      {state === "blocked" && (
+        <View style={[styles.band, styles.bandBlocked]}>
+          <Ionicons name="alert-circle-outline" size={scale(30)} color={HEADER_TEXT} />
+          {bandText(
+            "No pudimos validar tu identidad",
+            "Toca la pantalla para volver al inicio",
+            styles.bandSubtitleBlocked,
+          )}
+          <TabletAutoReturn key={countdownKey} onDone={onAutoReturn} />
+        </View>
+      )}
+    </Pressable>
   );
 }
