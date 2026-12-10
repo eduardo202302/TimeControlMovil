@@ -107,6 +107,7 @@ export function mapTaskerCompanyConfig(taskrCompany: unknown): TaskerCompanyConf
     failureReportMenuLabel: textOrNull(settings.failureReportMenuLabel),
     failureReportLabel: textOrNull(settings.failureReportLabel),
     clientLabel: textOrNull(settings.clientLabel),
+    showClientCode: settings.showClientCode === undefined || Boolean(settings.showClientCode),
   };
 }
 
@@ -238,6 +239,7 @@ export function mapTaskerClient(raw: unknown): TaskerUserClient | null {
   return mergeDefaultAddressDuplicates({
     id: raw.id,
     name: textOrEmpty(raw.name),
+    code: textOrNull(raw.code),
     defaultAddress: addresses[0] ?? null,
     addresses,
   });
@@ -535,7 +537,9 @@ function mapUserRef(raw: unknown): TaskerUserRef | null {
 function mapTaskClient(raw: unknown): TaskerClient | null {
   if (!isRecord(raw)) return null;
   const id = idOrNull(raw.id);
-  return id === null ? null : { id, name: textOrEmpty(raw.name), phone: textOrEmpty(raw.phone) };
+  return id === null
+    ? null
+    : { id, name: textOrEmpty(raw.name), phone: textOrEmpty(raw.phone), code: textOrNull(raw.code) };
 }
 
 function mapPriority(raw: unknown): TaskerPriority | null {

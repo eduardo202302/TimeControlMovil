@@ -950,6 +950,20 @@ export function getTaskerClientLabel(config: TaskerCompanyConfig | null | undefi
   return trimmedLabel(config?.clientLabel, TASKER_CLIENT_LABEL_FALLBACK);
 }
 
+export function showsTaskerClientCode(config: TaskerCompanyConfig | null | undefined): boolean {
+  return config?.showClientCode !== false;
+}
+
+export function getTaskerClientName(
+  client: { name?: string | null; code?: string | null } | null | undefined,
+  config: TaskerCompanyConfig | null | undefined,
+  fallback = "",
+): string {
+  const name = client?.name?.trim() || fallback;
+  const code = client?.code?.trim() ?? "";
+  return showsTaskerClientCode(config) && code ? `${name} - ${code}` : name;
+}
+
 /**
  * Resumen del campo de averías ya cerrado, en el orden en que se eligieron:
  * 1 o 2 → los nombres con coma; 3 o más → "A, B y N más". Ninguna → null
@@ -1436,6 +1450,7 @@ export function parseStoredTaskerConfig(raw: string | null | undefined): TaskerC
     failureReportMenuLabel: value.failureReportMenuLabel as string | null,
     failureReportLabel: value.failureReportLabel as string | null,
     clientLabel: value.clientLabel as string | null,
+    showClientCode: value.showClientCode !== false,
   };
 }
 

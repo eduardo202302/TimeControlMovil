@@ -69,6 +69,7 @@ describe("mapTaskerCompanyConfig", () => {
       failureReportMenuLabel: "Reportar Avería",
       failureReportLabel: "Tipo de avería",
       clientLabel: "Sucursal",
+      showClientCode: true,
     });
   });
   it("settings faltantes → conectada, sin averías y labels null", () => {
@@ -79,8 +80,14 @@ describe("mapTaskerCompanyConfig", () => {
         failureReportMenuLabel: null,
         failureReportLabel: null,
         clientLabel: null,
+        showClientCode: true,
       });
     }
+  });
+  it("showClientCode: ausente → true; false o null → false", () => {
+    expect(mapTaskerCompanyConfig({ settings: { showClientCode: true } }).showClientCode).toBe(true);
+    expect(mapTaskerCompanyConfig({ settings: { showClientCode: false } }).showClientCode).toBe(false);
+    expect(mapTaskerCompanyConfig({ settings: { showClientCode: null } }).showClientCode).toBe(false);
   });
   it("isFailureReport solo cuenta si es exactamente true", () => {
     for (const isFailureReport of ["true", 1, null, undefined, false]) {
@@ -103,7 +110,14 @@ describe("mapTaskerCompanyConfig", () => {
       settings: { isFailureReport: true, otherSetting: "x" },
     });
     expect(Object.keys(c).sort()).toEqual(
-      ["appliesFault", "clientLabel", "connected", "failureReportLabel", "failureReportMenuLabel"].sort(),
+      [
+        "appliesFault",
+        "clientLabel",
+        "connected",
+        "failureReportLabel",
+        "failureReportMenuLabel",
+        "showClientCode",
+      ].sort(),
     );
   });
 });
@@ -134,7 +148,7 @@ const SEDE = {
 const SUCURSAL = { title: "Sucursal", city: "Santiago", street: "Calle Sol", latitude: 19.45, longitude: -70.69 };
 
 describe("mapTaskerClient", () => {
-  it("solo id, name, defaultAddress y addresses (sin token, faceClassUsers ni otros)", () => {
+  it("solo id, name, code, defaultAddress y addresses (sin token, faceClassUsers ni otros)", () => {
     const c = mapTaskerClient({
       id: 301,
       name: "Clínica",
@@ -144,8 +158,14 @@ describe("mapTaskerClient", () => {
       defaultAddress: SEDE,
       addresses: [],
     });
-    expect(c && Object.keys(c).sort()).toEqual(["addresses", "defaultAddress", "id", "name"]);
+    expect(c && Object.keys(c).sort()).toEqual(["addresses", "code", "defaultAddress", "id", "name"]);
     expect(JSON.stringify(c)).not.toContain("token");
+  });
+  it("code: texto tal cual; ausente, null o no texto → null", () => {
+    expect(mapTaskerClient({ id: 1, name: "X", code: "BCA-123" })?.code).toBe("BCA-123");
+    for (const code of [undefined, null, 5]) {
+      expect(mapTaskerClient({ id: 1, name: "X", code })?.code).toBeNull();
+    }
   });
   it("defaultAddress presente → es la predeterminada y va primera", () => {
     const c = mapTaskerClient({ id: 1, name: "X", defaultAddress: SEDE, addresses: [SUCURSAL] })!;

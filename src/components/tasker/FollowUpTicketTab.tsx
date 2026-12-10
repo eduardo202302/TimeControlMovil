@@ -24,6 +24,7 @@ import {
   formatReportSentAt,
   formatTaskerDate,
   getTagChipTone,
+  getTaskerClientName,
   getTaskerFaultLabel,
   type CommentOrder,
 } from "../../utils/taskerRules";
@@ -38,11 +39,11 @@ import {
   getReviewClosedNotice,
   getReviewStateName,
   getStateChangeSuccessTitle,
-  getTaskerClientName,
   getTaskerStateLabel,
   getTaskListProgress,
   getTaskListStateName,
   shouldCloseReviewSheet,
+  TASKER_NO_CLIENT_LABEL,
   TASKER_REVIEW_CLOSED_TITLE,
   TASKER_STATE_COMPLETED,
   TASKER_STATE_INCOMPLETE,
@@ -137,7 +138,8 @@ export default function FollowUpTicketTab({
   onEvaluate,
   onChangeState,
 }: FollowUpTicketTabProps) {
-  const faultLabel = useSchoolStore((state) => getTaskerFaultLabel(state.taskerConfig));
+  const taskerConfig = useSchoolStore((state) => state.taskerConfig);
+  const faultLabel = getTaskerFaultLabel(taskerConfig);
   const canComment = canCommentOnTask(task.stateId);
   const canReview = canEvaluateTask(task.stateId);
   const progress = useMemo(() => getTaskListProgress(task.faults), [task.faults]);
@@ -300,7 +302,7 @@ export default function FollowUpTicketTab({
           <View style={styles.card}>
             <View style={styles.clientRow}>
               <Text style={styles.clientName} numberOfLines={2}>
-                {getTaskerClientName(task.client)}
+                {getTaskerClientName(task.client, taskerConfig, TASKER_NO_CLIENT_LABEL)}
               </Text>
               <View style={styles.clientState}>
                 <SolidLabel

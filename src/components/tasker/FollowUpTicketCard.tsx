@@ -4,12 +4,13 @@ import { Text, TouchableOpacity, View } from "react-native";
 import { ERROR_TEXT, TEXT_SECONDARY } from "@/constants/colors";
 import { useResponsive } from "@/constants/responsive";
 import {
-  getTaskerClientName,
   getTaskerStateLabel,
   getTicketDue,
+  TASKER_NO_CLIENT_LABEL,
   TASKER_UNASSIGNED_LABEL,
 } from "../../utils/taskerFollowUpRules";
-import { formatReportSentAt } from "../../utils/taskerRules";
+import { formatReportSentAt, getTaskerClientName } from "../../utils/taskerRules";
+import { useSchoolStore } from "../../../store/useSchoolStore";
 import type { TaskerTaskSummary } from "../../../types/typesTasker/TaskerTypes";
 import { SolidLabel } from "./FollowUpParts";
 import type { FollowUpStyles } from "./followUpStyles";
@@ -45,7 +46,8 @@ function Field({ label, value, styles }: { label: string; value: string; styles:
  */
 function FollowUpTicketCard({ task, clientLabel, nowMs, onPress, styles }: FollowUpTicketCardProps) {
   const { font } = useResponsive();
-  const client = getTaskerClientName(task.client);
+  const taskerConfig = useSchoolStore((state) => state.taskerConfig);
+  const client = getTaskerClientName(task.client, taskerConfig, TASKER_NO_CLIENT_LABEL);
   const responsible = task.assignedUser?.name.trim() || TASKER_UNASSIGNED_LABEL;
   const stateLabel = getTaskerStateLabel(task.state);
   const action = task.action.trim();

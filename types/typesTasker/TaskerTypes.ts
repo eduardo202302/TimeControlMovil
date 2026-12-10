@@ -12,6 +12,7 @@ export interface TaskerClient {
   id: number;
   name: string;
   phone: string;
+  code?: string | null;
 }
 
 export interface TaskerState {
@@ -95,12 +96,14 @@ export interface TaskerCompanyConfig {
   failureReportLabel: string | null;
   /** Título de la tarjeta del cliente; null o vacío → "Cliente". */
   clientLabel: string | null;
+  showClientCode?: boolean;
 }
 
 /** Cliente asignado al usuario en Tasker (`data.taskrClients` de chooseschool). */
 export interface TaskerUserClient {
   id: number;
   name: string;
+  code?: string | null;
   /**
    * La predeterminada ya resuelta: defaultAddress del cliente o, si viene
    * null o vacía, la primera de addresses. Es la misma que va primera en

@@ -39,6 +39,8 @@ import {
   formatPhone,
   formatTaskerDate,
   getActivityTime,
+  getTaskerClientName,
+  showsTaskerClientCode,
   getAddressFields,
   formatTaskerAddressArea,
   getTaskerAddressLines,
@@ -50,6 +52,7 @@ import {
   TASKER_STATE_COLOR_FALLBACK,
 } from "../taskerRules";
 import { TASKER_STATE_CANCELLED, TASKER_STATE_COMPLETED } from "../taskerFollowUpRules";
+import { TASKER_DISCONNECTED_CONFIG } from "../taskerApi";
 import type { GeocodeResult } from "../addressRules";
 import type {
   TaskerActivity,
@@ -1404,5 +1407,41 @@ describe("resolveTaskerAddressConfig", () => {
       showWhoReceives: false,
       showRestrictions: false,
     });
+  });
+});
+
+describe("getTaskerClientName", () => {
+  const client = { name: "Banca Alameda", code: "BCA-123" };
+  it("setting activo → \"Nombre - Código\"", () => {
+    expect(getTaskerClientName(client, { ...TASKER_DISCONNECTED_CONFIG, showClientCode: true })).toBe(
+      "Banca Alameda - BCA-123",
+    );
+  });
+  it("setting ausente (config sin la clave o null) → activo", () => {
+    expect(showsTaskerClientCode(TASKER_DISCONNECTED_CONFIG)).toBe(true);
+    expect(showsTaskerClientCode(null)).toBe(true);
+    expect(getTaskerClientName(client, TASKER_DISCONNECTED_CONFIG)).toBe("Banca Alameda - BCA-123");
+    expect(getTaskerClientName(client, undefined)).toBe("Banca Alameda - BCA-123");
+  });
+  it("setting false → solo el nombre", () => {
+    const config = { ...TASKER_DISCONNECTED_CONFIG, showClientCode: false };
+    expect(showsTaskerClientCode(config)).toBe(false);
+    expect(getTaskerClientName(client, config)).toBe("Banca Alameda");
+  });
+  it("código null, ausente, vacío o solo espacios → solo el nombre", () => {
+    for (const code of [null, undefined, "", "   "]) {
+      expect(getTaskerClientName({ name: "Banca Alameda", code }, null)).toBe("Banca Alameda");
+    }
+  });
+  it("código con espacios → recortado", () => {
+    expect(getTaskerClientName({ name: " Banca Alameda ", code: "  BCA-123 " }, null)).toBe(
+      "Banca Alameda - BCA-123",
+    );
+  });
+  it("nombre null o vacío → fallback (\"\" por defecto)", () => {
+    expect(getTaskerClientName({ name: null, code: null }, null)).toBe("");
+    expect(getTaskerClientName({ name: null, code: null }, null, "Sin cliente")).toBe("Sin cliente");
+    expect(getTaskerClientName({ name: "", code: "BCA-123" }, null, "Sin cliente")).toBe("Sin cliente - BCA-123");
+    expect(getTaskerClientName(null, null, "Sin cliente")).toBe("Sin cliente");
   });
 });

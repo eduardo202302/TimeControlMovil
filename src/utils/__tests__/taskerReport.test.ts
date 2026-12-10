@@ -1225,7 +1225,12 @@ describe("validateReport", () => {
 describe("parseStoredTaskerConfig", () => {
   it("válido → la config", () => {
     const stored = config({ failureReportMenuLabel: "Servicio", failureReportLabel: null });
-    expect(parseStoredTaskerConfig(JSON.stringify(stored))).toEqual(stored);
+    expect(parseStoredTaskerConfig(JSON.stringify(stored))).toEqual({ ...stored, showClientCode: true });
+  });
+  it("showClientCode: false se conserva; ausente (guardado anterior) → true", () => {
+    const stored = { ...config(), showClientCode: false };
+    expect(parseStoredTaskerConfig(JSON.stringify(stored))?.showClientCode).toBe(false);
+    expect(parseStoredTaskerConfig(JSON.stringify(config()))?.showClientCode).toBe(true);
   });
   it("ausente → null", () => {
     expect(parseStoredTaskerConfig(null)).toBeNull();

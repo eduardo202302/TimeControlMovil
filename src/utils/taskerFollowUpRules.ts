@@ -7,7 +7,6 @@
 
 import type {
   TaskerActivity,
-  TaskerClient,
   TaskerState,
   TaskerReviewStateId,
   TaskerTask,
@@ -85,11 +84,6 @@ export function shouldDiscardOpenComment(prevStateId: number, nextStateId: numbe
 
 export function isTaskrTaskGoneMessage(message: string): boolean {
   return message.trim() === TASKR_TASK_GONE_MESSAGE;
-}
-
-/** Nombre del cliente de la tarjeta o del ticket; sin cliente o sin nombre → "Sin cliente". */
-export function getTaskerClientName(client: Pick<TaskerClient, "name"> | null): string {
-  return client?.name.trim() || TASKER_NO_CLIENT_LABEL;
 }
 
 /**

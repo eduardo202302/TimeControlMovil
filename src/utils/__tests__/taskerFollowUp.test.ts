@@ -34,7 +34,6 @@ import {
   getClosedTaskNotice,
   getCommentDiscardedNotice,
   getStateActivityTitle,
-  getTaskerClientName,
   getTaskerCommentAuthorName,
   getTaskerStateLabel,
   getTicketGoneNotice,
@@ -49,7 +48,7 @@ import {
   TASKER_UNKNOWN_AUTHOR,
   TASKR_TASK_GONE_MESSAGE,
 } from "../taskerFollowUpRules";
-import { getActivityTime, getStateActivities, sortComments } from "../taskerRules";
+import { getActivityTime, getStateActivities, getTaskerClientName, sortComments } from "../taskerRules";
 import { ON_PRIMARY, TEXT_PLACEHOLDER, TEXT_PRIMARY } from "../../constants/colors";
 import type {
   TaskerAttachment,
@@ -210,13 +209,17 @@ describe("mapTaskrTasks", () => {
         action: "",
         stateId: 3,
         state: { id: 3, name: "Iniciada", color: "#D97706" },
-        client: { id: 301, name: "Clínica Las Marías", phone: "8095550100" },
+        client: { id: 301, name: "Clínica Las Marías", phone: "8095550100", code: null },
         assignedUser: { id: 22, name: "Jeremy Móvil" },
         priority: { id: 2, name: "Alta", color: "#DC2626" },
         dueDate: null,
         province: "",
       },
     ]);
+  });
+  it("client.code de la tarjeta", () => {
+    const [task] = mapTaskrTasks({ items: [{ ...LIST_ITEM, client: { ...LIST_ITEM.client, code: "BCA-123" } }] }).tasks;
+    expect(task.client?.code).toBe("BCA-123");
   });
   it("vencimiento y provincia (address.province) de la tarjeta, recortados", () => {
     const [task] = mapTaskrTasks({
@@ -258,7 +261,7 @@ describe("mapTaskrTasks", () => {
     expect(task.client).toBeNull();
     expect(task.assignedUser).toBeNull();
     expect(task.priority).toBeNull();
-    expect(getTaskerClientName(task.client)).toBe(TASKER_NO_CLIENT_LABEL);
+    expect(getTaskerClientName(task.client, null, TASKER_NO_CLIENT_LABEL)).toBe(TASKER_NO_CLIENT_LABEL);
   });
   it("respeta el orden del servidor y omite los que no tienen id numérico", () => {
     const { tasks } = mapTaskrTasks({
@@ -297,6 +300,13 @@ describe("mapTaskrTaskDetail", () => {
     expect(task.state.name).toBe("Iniciada");
     expect(task.client?.name).toBe("Clínica Las Marías");
     expect(task.assignedUser?.name).toBe("Jeremy Móvil");
+  });
+  it("client.code del detalle: texto tal cual; ausente o no texto → null", () => {
+    const withCode = mapTaskrTaskDetail({ ...DETAIL, client: { ...DETAIL.client, code: "BCA-123" } }, URL)!;
+    expect(withCode.client?.code).toBe("BCA-123");
+    expect(task.client?.code).toBeNull();
+    const numeric = mapTaskrTaskDetail({ ...DETAIL, client: { ...DETAIL.client, code: 5 } }, URL)!;
+    expect(numeric.client?.code).toBeNull();
   });
   it("averías: taskList ordenada por order, sin vacíos; sin marca → unchecked", () => {
     expect(task.faults).toEqual([
@@ -575,9 +585,9 @@ describe("textos de Seguimiento", () => {
     expect(getTicketGoneNotice(4045)).toBe("El ticket #4045 ya no está disponible.");
   });
   it("cliente: nombre o 'Sin cliente'", () => {
-    expect(getTaskerClientName({ name: "Clínica" })).toBe("Clínica");
-    expect(getTaskerClientName({ name: "  " })).toBe("Sin cliente");
-    expect(getTaskerClientName(null)).toBe("Sin cliente");
+    expect(getTaskerClientName({ name: "Clínica" }, null, TASKER_NO_CLIENT_LABEL)).toBe("Clínica");
+    expect(getTaskerClientName({ name: "  " }, null, TASKER_NO_CLIENT_LABEL)).toBe("Sin cliente");
+    expect(getTaskerClientName(null, null, TASKER_NO_CLIENT_LABEL)).toBe("Sin cliente");
   });
   it("isTaskInList", () => {
     expect(isTaskInList([{ id: 1 }, { id: 2 }], 2)).toBe(true);

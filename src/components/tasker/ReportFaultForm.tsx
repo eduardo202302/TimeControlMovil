@@ -72,6 +72,7 @@ import {
   getReportSubjectLabel,
   getTaskerAddressDisplay,
   getTaskerClientLabel,
+  getTaskerClientName,
   getFaultSelectPlaceholder,
   getTaskerFaultLabel,
   getTaskerFormRules,
@@ -211,13 +212,14 @@ export default function ReportFaultForm({ config, clients, coords }: ReportFault
   const [initial] = useState(() => initialSelection(clients, coords));
   const [clientId, setClientId] = useState<number>(initial.client.id);
   const client = clients.find((c) => c.id === clientId) ?? initial.client;
+  const clientName = getTaskerClientName(client, config);
 
   // Subtítulo del header (ver (app)/_layout.tsx): el cliente elegido, mientras
   // el formulario está montado. Sin nombre o al desmontar → sin subtítulo.
   const setHeaderClientName = useSchoolStore((state) => state.setTaskerReportClientName);
   useEffect(() => {
-    setHeaderClientName(client.name.trim() || null);
-  }, [client.name, setHeaderClientName]);
+    setHeaderClientName(clientName || null);
+  }, [clientName, setHeaderClientName]);
   useEffect(() => () => setHeaderClientName(null), [setHeaderClientName]);
   const [faultIds, setFaultIds] = useState<number[]>([]);
   /** Averías que se quitaron en el último cambio de cliente (0 = sin aviso). */
@@ -336,7 +338,10 @@ export default function ReportFaultForm({ config, clients, coords }: ReportFault
   }, [addressCandidates]);
   const clientLabel = getTaskerClientLabel(config);
   const removedFaultsNotice = getRemovedFaultsNotice(removedFaults);
-  const clientOptions = useMemo(() => clients.map((c) => ({ id: c.id, name: c.name })), [clients]);
+  const clientOptions = useMemo(
+    () => clients.map((c) => ({ id: c.id, name: getTaskerClientName(c, config) })),
+    [clients, config],
+  );
 
   const clearError = useCallback((key: keyof TaskerReportErrors) => {
     setErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
@@ -752,16 +757,16 @@ export default function ReportFaultForm({ config, clients, coords }: ReportFault
               style={styles.select}
               onPress={() => setClientSheetVisible(true)}
               accessibilityRole="button"
-              accessibilityLabel={`${clientLabel}: ${client.name}. Cambiar`}
+              accessibilityLabel={`${clientLabel}: ${clientName}. Cambiar`}
               activeOpacity={0.75}
             >
               <Text style={styles.selectValue} numberOfLines={1}>
-                {client.name}
+                {clientName}
               </Text>
               <Ionicons name="chevron-down" size={16} color={TEXT_PLACEHOLDER} />
             </TouchableOpacity>
           ) : (
-            <Text style={styles.clientName}>{client.name}</Text>
+            <Text style={styles.clientName}>{clientName}</Text>
           )}
           {/* Recuadro simple: etiqueta y distancia (el detalle va en la tarjeta Direcciones). */}
           {(addressHint || nearestElsewhere) && (

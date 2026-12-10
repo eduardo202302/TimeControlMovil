@@ -22,6 +22,7 @@ import { useSchoolStore } from "../../../store/useSchoolStore";
 import {
   getStateActivities,
   getTaskerClientLabel,
+  getTaskerClientName,
   type CommentOrder,
 } from "../../utils/taskerRules";
 import {
@@ -47,13 +48,13 @@ import {
   canEvaluateTask,
   createExclusiveRunner,
   getCommentDiscardedNotice,
-  getTaskerClientName,
   getTicketGoneNotice,
   getTicketsTitle,
   isTaskInList,
   resolveRequestedTicket,
   SEGUIMIENTO_REFRESH_MS,
   shouldDiscardOpenComment,
+  TASKER_NO_CLIENT_LABEL,
   TASKER_NO_TICKETS_MESSAGE,
 } from "../../utils/taskerFollowUpRules";
 import type {
@@ -523,7 +524,8 @@ export default function FollowUpView({
     closeDetail();
   }, [closeDetail]);
 
-  const clientLabel = useSchoolStore((state) => getTaskerClientLabel(state.taskerConfig));
+  const taskerConfig = useSchoolStore((state) => state.taskerConfig);
+  const clientLabel = getTaskerClientLabel(taskerConfig);
   /** Para "Vence:" en rojo: se pone al día cada minuto (como Home.js). */
   const nowMs = useNowMs(live, 60_000);
 
@@ -710,7 +712,7 @@ export default function FollowUpView({
                     <View style={styles.stripBody}>
                       <Text style={styles.stripTitle}>Ticket #{task.id}</Text>
                       <Text style={styles.stripClient} numberOfLines={1}>
-                        {getTaskerClientName(task.client)}
+                        {getTaskerClientName(task.client, taskerConfig, TASKER_NO_CLIENT_LABEL)}
                       </Text>
                     </View>
                     <StateChip state={task.state} styles={styles} />
