@@ -23,6 +23,12 @@ interface Props {
   onCancel: () => void;
   onPickReason: (tag: Tag) => void;
   onAutoReturn: () => void;
+  /**
+   * Detector de liveness montado (solo __DEV__). Ocupa todo el panel en lugar
+   * de la silueta; mientras está, no se pinta nada encima para no tapar el
+   * óvalo ni el reto de luz.
+   */
+  liveDetector?: React.ReactNode;
   styles: TabletPunchStyles;
 }
 
@@ -35,10 +41,12 @@ export default function TabletCameraPane({
   onCancel,
   onPickReason,
   onAutoReturn,
+  liveDetector,
   styles,
 }: Props) {
   const { scale } = useResponsive();
   const { state } = flow;
+  const live = liveDetector != null;
   const isIdle = state === "idle";
   const recognized = state === "registered" || state === "noAction";
 
@@ -78,12 +86,16 @@ export default function TabletCameraPane({
       accessibilityRole={isIdle ? "button" : undefined}
       accessibilityLabel={isIdle ? "Registrar Acceso" : undefined}
     >
-      <View style={styles.cameraChip}>
-        <Ionicons name="camera-outline" size={scale(16)} color={ONLINE_DOT} />
-        <Text style={styles.cameraChipText}>Cámara frontal</Text>
-      </View>
+      {!live && (
+        <View style={styles.cameraChip}>
+          <Ionicons name="camera-outline" size={scale(16)} color={ONLINE_DOT} />
+          <Text style={styles.cameraChipText}>Cámara frontal</Text>
+        </View>
+      )}
 
-      {state === "reason" && session ? (
+      {live ? (
+        liveDetector
+      ) : state === "reason" && session ? (
         <TabletReasonPicker person={session.person} tags={tags} onPick={onPickReason} styles={styles} />
       ) : recognized && session ? (
         <TabletPersonCard person={session.person} styles={styles} />
@@ -104,7 +116,7 @@ export default function TabletCameraPane({
           )}
         </View>
       )}
-      {state === "recognizing" && (
+      {state === "recognizing" && !live && (
         <View style={styles.band}>
           {bandText(
             "Mantén el rostro dentro del óvalo",

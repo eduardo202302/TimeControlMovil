@@ -1,0 +1,107 @@
+diff --git a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
+index b603f84..3aaa3aa 100644
+--- a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
++++ b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
+@@ -1,12 +1,19 @@
+ package expo.modules.faceliveness
+ 
++import android.app.Activity
+ import android.content.Context
++import android.content.ContextWrapper
+ import android.util.Log
+ import android.view.View
++import android.view.WindowManager
+ import androidx.compose.material3.MaterialTheme
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.ui.platform.ComposeView
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.ViewCompositionStrategy
+ import com.amplifyframework.ui.liveness.ui.Camera
+ import com.amplifyframework.ui.liveness.ui.ChallengeOptions
+@@ -24,6 +31,10 @@ class FaceLivenessDetectorExpoView(
+ 
+   private val composeView = ComposeView(context)
+ 
++  // [patch] See ActivityHidingContext below.
++  private val hostActivity: Activity? = context.unwrapActivity()
++  private val detectorContext: Context = ActivityHidingContext(context)
++
+   private val sessionIdState = mutableStateOf<String?>(null)
+   private val regionState = mutableStateOf<String?>(null)
+   private val disableStartViewState = mutableStateOf(false)
+@@ -130,6 +141,9 @@ class FaceLivenessDetectorExpoView(
+         return@setContent
+       }
+ 
++      KeepScreenOnAtMaxBrightness(hostActivity)
++
++      CompositionLocalProvider(LocalContext provides detectorContext) {
+       MaterialTheme(
+         colorScheme = LivenessColorScheme.default()
+       ) {
+@@ -161,6 +175,7 @@ class FaceLivenessDetectorExpoView(
+           }
+         )
+       }
++      } // [patch] end CompositionLocalProvider
+     }
+   }
+ 
+@@ -236,3 +251,53 @@ class FaceLivenessDetectorExpoView(
+   }
+ 
+ }
++
++// [patch] Landscape support.
++// Amplify liveness wraps the detector in LockPortraitOrientation: it requests
++// portrait on the Activity it finds through LocalContext and composes nothing
++// until the configuration is portrait. Landscape-only tablets (and API 36
++// targets on sw600dp, where the request is ignored) therefore stay blank.
++// Amplify finds the Activity by walking ContextWrapper.getBaseContext(); if
++// none is found it composes the content directly without any lock. This
++// wrapper ends that walk at the Application, so the lock is skipped. Every
++// other Context call still delegates to the real context (ContextWrapper uses
++// its mBase field, not getBaseContext()), so resources, theme, assets, system
++// services and camera permission checks behave as before. LocalLifecycleOwner
++// is not touched, so CameraX keeps binding to the host Activity lifecycle.
++private class ActivityHidingContext(base: Context) : ContextWrapper(base) {
++  private val application: Context = base.applicationContext
++
++  override fun getBaseContext(): Context = application
++}
++
++private fun Context.unwrapActivity(): Activity? {
++  var current: Context? = this
++  while (current != null) {
++    if (current is Activity) return current
++    current = (current as? ContextWrapper)?.baseContext
++  }
++  return null
++}
++
++// [patch] Amplify's AlwaysOnMaxBrightnessScreen also needs the Activity and
++// becomes a no-op behind ActivityHidingContext. The light (freshness) challenge
++// relies on max brightness, so apply the same window flags here.
++@Composable
++private fun KeepScreenOnAtMaxBrightness(activity: Activity?) {
++  DisposableEffect(activity) {
++    val window = activity?.window ?: return@DisposableEffect onDispose {}
++    val keepScreenOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
++    val wasKeepingScreenOn = (window.attributes.flags and keepScreenOn) != 0
++    val previousBrightness = window.attributes.screenBrightness
++
++    window.addFlags(keepScreenOn)
++    window.attributes = window.attributes.apply { screenBrightness = 1f }
++
++    onDispose {
++      if (!wasKeepingScreenOn) {
++        window.clearFlags(keepScreenOn)
++      }
++      window.attributes = window.attributes.apply { screenBrightness = previousBrightness }
++    }
++  }
++}

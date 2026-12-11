@@ -211,3 +211,12 @@ export const ADD_FILE_BORDER = "#93C5FD";
 
 /** Pista del Switch apagado (encendido = PRIMARY_COLOR). */
 export const SWITCH_TRACK_OFF = "#E5E7EB";
+
+/**
+ * Captura de liveness en la tableta: el panel derecho queda en negro puro y
+ * su único control (Cancelar) apenas se distingue, para no sumar luz al reto
+ * de colores del detector.
+ */
+export const LIVENESS_CAPTURE_BACKGROUND = "#000000";
+export const LIVENESS_CAPTURE_CONTROL_BORDER = "#262626";
+export const LIVENESS_CAPTURE_CONTROL_TEXT = "#595959";

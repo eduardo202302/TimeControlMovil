@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { BackHandler, Pressable, Text, TouchableOpacity, View } from "react-native";
 import { TEXT_MUTED } from "@/constants/colors";
 import { useResponsive } from "@/constants/responsive";
 import {
@@ -32,6 +32,11 @@ import TabletCameraPane from "./TabletCameraPane";
 import TabletClockCard from "./TabletClockCard";
 import TabletStatusCard from "./TabletStatusCard";
 import { createTabletPunchStyles } from "./tabletPunchStyles";
+import {
+  LIVE_FACE_CAPTURE_ENABLED,
+  useTabletLiveCapture,
+  type LiveCaptureOutcome,
+} from "./useTabletLiveCapture";
 
 interface PendingPunch {
   sessionId: string;
@@ -56,13 +61,11 @@ export default function TabletPunchView() {
   const pendingRef = useRef<PendingPunch | null>(null);
   const { flow, session } = machine;
 
-  const stopPending = useCallback(() => {
+  const abortPending = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     pendingRef.current = null;
   }, []);
-
-  useEffect(() => stopPending, [stopPending]);
 
   const submitPunch = useCallback(async (controller: AbortController, tag?: Tag) => {
     const pending = pendingRef.current;
@@ -94,11 +97,7 @@ export default function TabletPunchView() {
     });
   }, []);
 
-  const handleStart = useCallback(async () => {
-    if (!canStartRecognition(flow) || abortRef.current) return;
-    const controller = new AbortController();
-    abortRef.current = controller;
-    dispatch({ type: "start" });
+  const runRecognition = useCallback(async (controller: AbortController) => {
     const liveness = await mockStartLivenessSession(controller.signal);
     const identity = await mockIdentifyByFace(liveness.sessionId, controller.signal);
     if (controller.signal.aborted) return;
@@ -135,7 +134,54 @@ export default function TabletPunchView() {
       return;
     }
     await submitPunch(controller);
-  }, [flow, todayHoliday, submitPunch]);
+  }, [todayHoliday, submitPunch]);
+
+  // Solo __DEV__: el detector real reemplaza la espera del mock. Al completar
+  // se sigue con el flujo mock (MOCK_FACE_RESULT), sin identify ni
+  // /punches/tablet reales.
+  const handleLiveOutcome = useCallback(
+    (outcome: LiveCaptureOutcome) => {
+      const controller = abortRef.current;
+      if (!controller) return;
+      if (outcome === "complete") {
+        void runRecognition(controller);
+        return;
+      }
+      abortPending();
+      dispatch({ type: outcome === "cancelled" ? "cancel" : "fail" });
+    },
+    [abortPending, runRecognition],
+  );
+
+  const {
+    detector: liveDetector,
+    start: startLiveCapture,
+    stop: stopLiveCapture,
+  } = useTabletLiveCapture(handleLiveOutcome);
+
+  const stopPending = useCallback(() => {
+    abortPending();
+    stopLiveCapture();
+  }, [abortPending, stopLiveCapture]);
+
+  useEffect(() => stopPending, [stopPending]);
+
+  const handleStart = useCallback(async () => {
+    // abortRef es el candado síncrono contra el doble toque.
+    if (!canStartRecognition(flow) || abortRef.current) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    dispatch({ type: "start" });
+    if (LIVE_FACE_CAPTURE_ENABLED) {
+      const started = await startLiveCapture();
+      if (started === "failed" && !controller.signal.aborted) {
+        abortRef.current = null;
+        dispatch({ type: "fail" });
+      }
+      return;
+    }
+    await runRecognition(controller);
+  }, [flow, startLiveCapture, runRecognition]);
 
   const handlePickReason = useCallback(
     (tag: Tag) => {
@@ -158,6 +204,17 @@ export default function TabletPunchView() {
   }, [stopPending]);
 
   const restartCountdown = useCallback(() => setCountdownKey((key) => key + 1), []);
+
+  // Solo __DEV__: Atrás cancela la captura y vuelve a la espera.
+  const cancelOnBack = LIVE_FACE_CAPTURE_ENABLED && flow.state === "recognizing";
+  useEffect(() => {
+    if (!cancelOnBack) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      handleCancel();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [cancelOnBack, handleCancel]);
 
   if (layout !== "landscape") {
     const unsupported = layout === "unsupported";
@@ -195,17 +252,32 @@ export default function TabletPunchView() {
         onCancel={handleCancel}
         onPickReason={handlePickReason}
         onAutoReturn={handleReset}
+        liveDetector={liveDetector}
         styles={styles}
       />
-      <View style={styles.panel}>
-        <TabletClockCard styles={styles} />
-        <TabletStatusCard
-          flow={flow}
-          session={session}
-          onHistoryScroll={restartCountdown}
-          styles={styles}
-        />
-      </View>
+      {liveDetector ? (
+        // Negro puro durante el reto de luz: sin reloj ni textos claros.
+        <View style={[styles.panel, styles.capturePanel]}>
+          <TouchableOpacity
+            style={styles.captureCancel}
+            onPress={handleCancel}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+          >
+            <Text style={styles.captureCancelText}>Cancelar</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={styles.panel}>
+          <TabletClockCard styles={styles} />
+          <TabletStatusCard
+            flow={flow}
+            session={session}
+            onHistoryScroll={restartCountdown}
+            styles={styles}
+          />
+        </View>
+      )}
     </Pressable>
   );
 }

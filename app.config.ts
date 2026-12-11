@@ -86,6 +86,14 @@ const config: ExpoConfig = {
         motionUsagePermission: false,
       },
     ],
+    "./plugins/withPluginManagementRepos",
+    [
+      "expo-face-liveness-for-aws-amplify",
+      {
+        cameraPermission:
+          "La cámara se usa para la verificación facial al registrar el ponche.",
+      },
+    ],
   ],
   experiments: {
     typedRoutes: true,
