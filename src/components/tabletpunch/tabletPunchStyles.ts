@@ -15,9 +15,6 @@ import {
   HEADER_BUTTON_BACKGROUND,
   HEADER_NAVY,
   HEADER_TEXT,
-  LIVENESS_CAPTURE_BACKGROUND,
-  LIVENESS_CAPTURE_CONTROL_BORDER,
-  LIVENESS_CAPTURE_CONTROL_TEXT,
   ON_PRIMARY_MUTED,
   ONLINE_DOT,
   PRIMARY_500,
@@ -43,9 +40,20 @@ import {
 } from "@/constants/colors";
 import { RADIUS_2XL, RADIUS_LG, RADIUS_PILL, RADIUS_XL } from "@/constants/responsive";
 import { SHADOW_MD } from "@/constants/shadows";
-import { CARD_FORM } from "@/styles/surfaces";
+import { CARD_FORM, FOOTER_BTN_CANCEL } from "@/styles/surfaces";
 
 export const TABLET_PANEL_WIDTH = 480;
+
+const OVAL_WIDTH = 300;
+const OVAL_HEIGHT = 380;
+const OVAL_OFFSET_Y = 70;
+/**
+ * Grosor del borde que tapa la vista previa alrededor del óvalo. El borde
+ * interior de un borde elíptico es otra elipse (radios − grosor), así que el
+ * hueco coincide exactamente con el óvalo punteado; el grosor solo tiene que
+ * alcanzar las esquinas del panel de cámara (overflow: hidden recorta el resto).
+ */
+const PREVIEW_MASK_WIDTH = 1000;
 
 export function createTabletPunchStyles(
   scale: (size: number) => number,
@@ -56,21 +64,6 @@ export function createTabletPunchStyles(
     screen: { flex: 1, backgroundColor: APP_BACKGROUND_V2 },
     row: { flexDirection: "row", padding: scale(24), gap: scale(24) },
     panel: { width: scale(TABLET_PANEL_WIDTH), gap: verticalScale(16) },
-    capturePanel: {
-      justifyContent: "flex-end",
-      padding: scale(24),
-      borderRadius: RADIUS_2XL,
-      backgroundColor: LIVENESS_CAPTURE_BACKGROUND,
-    },
-    captureCancel: {
-      height: verticalScale(48),
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: RADIUS_LG,
-      borderWidth: 1,
-      borderColor: LIVENESS_CAPTURE_CONTROL_BORDER,
-    },
-    captureCancelText: { fontSize: font(16), color: LIVENESS_CAPTURE_CONTROL_TEXT },
     unavailable: {
       alignItems: "center",
       justifyContent: "center",
@@ -106,15 +99,27 @@ export function createTabletPunchStyles(
     },
     cameraChipText: { fontSize: font(14), color: ON_PRIMARY_MUTED },
     oval: {
-      width: scale(300),
-      height: scale(380),
-      marginTop: -scale(70),
+      width: scale(OVAL_WIDTH),
+      height: scale(OVAL_HEIGHT),
+      marginTop: -scale(OVAL_OFFSET_Y),
       borderRadius: "50%",
       borderWidth: 4,
       overflow: "hidden",
       alignItems: "center",
       justifyContent: "flex-end",
     },
+    previewMask: {
+      width: scale(OVAL_WIDTH + 2 * PREVIEW_MASK_WIDTH),
+      height: scale(OVAL_HEIGHT + 2 * PREVIEW_MASK_WIDTH),
+      marginTop: -scale(OVAL_OFFSET_Y),
+      flexShrink: 0,
+      borderRadius: "50%",
+      borderWidth: scale(PREVIEW_MASK_WIDTH),
+      borderColor: HEADER_NAVY,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    ovalInPreview: { marginTop: scale(0) },
     ovalIdle: { borderStyle: "dashed", borderColor: RIBBON_TEXT_MUTED },
     ovalFailed: { borderStyle: "dashed", borderColor: ERROR_COLOR },
     ovalRecognizing: { borderColor: PRIMARY_500 },
@@ -328,6 +333,19 @@ export function createTabletPunchStyles(
       borderRadius: RADIUS_PILL,
       backgroundColor: PRIMARY_COLOR,
     },
+    progressSegment: {
+      height: "100%",
+      borderRadius: RADIUS_PILL,
+      backgroundColor: PRIMARY_COLOR,
+    },
+    cardCancel: {
+      ...FOOTER_BTN_CANCEL,
+      height: verticalScale(48),
+      marginTop: "auto",
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    cardCancelText: { fontSize: font(16), fontWeight: "600", color: TEXT_SECONDARY },
 
     punchCard: {
       flexDirection: "row",

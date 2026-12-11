@@ -26,6 +26,7 @@
     "axios": "^1.13.6",
     "expo": "~57.0.14",
     "expo-blur": "~57.0.2",
+    "expo-camera": "~57.0.6",
     "expo-constants": "~57.0.10",
     "expo-dev-client": "~57.0.13",
     "expo-device": "~57.0.1",

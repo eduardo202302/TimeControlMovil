@@ -1,11 +1,21 @@
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
 import React from "react";
-import { Pressable, Text, TouchableOpacity, View, type StyleProp, type TextStyle } from "react-native";
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  type StyleProp,
+  type TextStyle,
+} from "react-native";
 import { HEADER_TEXT, ONLINE_DOT } from "@/constants/colors";
 import { useResponsive } from "@/constants/responsive";
 import type { Tag } from "../../utils/punchRules";
 import {
   hasFailedAttempt,
+  type TabletIdleBand,
   type TabletPunchFlow,
   type TabletPunchSession,
 } from "../../utils/tabletPunchRules";
@@ -29,6 +39,23 @@ interface Props {
    * óvalo ni el reto de luz.
    */
   liveDetector?: React.ReactNode;
+  /**
+   * Vista previa de la cámara en idle (solo __DEV__, subestado "preview").
+   * Reemplaza la silueta; el óvalo punteado lo pinta la propia vista previa.
+   */
+  cameraPreview?: React.ReactNode;
+  /** Textos de la banda de idle según el subestado (getIdleBand). */
+  idleBand: TabletIdleBand;
+  /**
+   * Captura real (solo __DEV__): el Cancelar está en la tarjeta derecha, así
+   * que en recognizing no se pinta la banda con su propio Cancelar.
+   */
+  cancelInCard?: boolean;
+  /**
+   * Foto de la captura para mostrar dentro del óvalo mientras se identifica,
+   * cuando el backend la mande. Hoy siempre undefined (se ve la silueta).
+   */
+  capturedImageUri?: string;
   styles: TabletPunchStyles;
 }
 
@@ -42,6 +69,10 @@ export default function TabletCameraPane({
   onPickReason,
   onAutoReturn,
   liveDetector,
+  cameraPreview,
+  idleBand,
+  cancelInCard = false,
+  capturedImageUri,
   styles,
 }: Props) {
   const { scale } = useResponsive();
@@ -70,10 +101,14 @@ export default function TabletCameraPane({
     </TouchableOpacity>
   );
 
-  const bandText = (title: string, subtitle: string, subtitleStyle?: StyleProp<TextStyle>) => (
+  const bandText = (
+    title: string,
+    subtitle: string | null,
+    subtitleStyle?: StyleProp<TextStyle>,
+  ) => (
     <View style={styles.bandText}>
       <Text style={styles.bandTitle}>{title}</Text>
-      <Text style={[styles.bandSubtitle, subtitleStyle]}>{subtitle}</Text>
+      {subtitle != null && <Text style={[styles.bandSubtitle, subtitleStyle]}>{subtitle}</Text>}
     </View>
   );
 
@@ -84,7 +119,7 @@ export default function TabletCameraPane({
       disabled={!isIdle}
       accessible={isIdle}
       accessibilityRole={isIdle ? "button" : undefined}
-      accessibilityLabel={isIdle ? "Registrar Acceso" : undefined}
+      accessibilityLabel={isIdle ? idleBand.a11yLabel : undefined}
     >
       {!live && (
         <View style={styles.cameraChip}>
@@ -95,28 +130,37 @@ export default function TabletCameraPane({
 
       {live ? (
         liveDetector
+      ) : isIdle && cameraPreview != null ? (
+        cameraPreview
       ) : state === "reason" && session ? (
         <TabletReasonPicker person={session.person} tags={tags} onPick={onPickReason} styles={styles} />
       ) : recognized && session ? (
         <TabletPersonCard person={session.person} styles={styles} />
       ) : (
         <View style={[styles.oval, ovalStyle]}>
-          <View style={styles.head} />
-          <View style={styles.shoulders} />
+          {state === "recognizing" && capturedImageUri ? (
+            <Image
+              source={{ uri: capturedImageUri }}
+              style={StyleSheet.absoluteFill}
+              contentFit="cover"
+              accessibilityLabel="Captura del rostro"
+            />
+          ) : (
+            <>
+              <View style={styles.head} />
+              <View style={styles.shoulders} />
+            </>
+          )}
         </View>
       )}
 
       {isIdle && (
         <View style={[styles.band, styles.bandIdle]}>
           <Ionicons name="hand-left-outline" size={scale(34)} color={HEADER_TEXT} />
-          {bandText(
-            "Toca la imagen para Registrar Acceso",
-            "Mira de frente a la cámara",
-            styles.bandSubtitleIdle,
-          )}
+          {bandText(idleBand.title, idleBand.subtitle, styles.bandSubtitleIdle)}
         </View>
       )}
-      {state === "recognizing" && !live && (
+      {state === "recognizing" && !live && !cancelInCard && (
         <View style={styles.band}>
           {bandText(
             "Mantén el rostro dentro del óvalo",

@@ -1,8 +1,8 @@
 diff --git a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
-index b603f84..3aaa3aa 100644
+index b603f84..6c86411 100644
 --- a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
 +++ b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
-@@ -1,12 +1,19 @@
+@@ -1,13 +1,28 @@
  package expo.modules.faceliveness
  
 +import android.app.Activity
@@ -11,7 +11,11 @@ index b603f84..3aaa3aa 100644
  import android.util.Log
  import android.view.View
 +import android.view.WindowManager
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material3.ColorScheme
  import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Shapes
++import androidx.compose.material3.Typography
 +import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.CompositionLocalProvider
 +import androidx.compose.runtime.DisposableEffect
@@ -20,9 +24,14 @@ index b603f84..3aaa3aa 100644
  import androidx.compose.ui.platform.ComposeView
 +import androidx.compose.ui.platform.LocalContext
  import androidx.compose.ui.platform.ViewCompositionStrategy
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
  import com.amplifyframework.ui.liveness.ui.Camera
  import com.amplifyframework.ui.liveness.ui.ChallengeOptions
-@@ -24,6 +31,10 @@ class FaceLivenessDetectorExpoView(
+ import com.amplifyframework.ui.liveness.ui.FaceLivenessDetector
+@@ -24,6 +39,10 @@ class FaceLivenessDetectorExpoView(
  
    private val composeView = ComposeView(context)
  
@@ -33,17 +42,24 @@ index b603f84..3aaa3aa 100644
    private val sessionIdState = mutableStateOf<String?>(null)
    private val regionState = mutableStateOf<String?>(null)
    private val disableStartViewState = mutableStateOf(false)
-@@ -130,6 +141,9 @@ class FaceLivenessDetectorExpoView(
+@@ -130,8 +149,15 @@ class FaceLivenessDetectorExpoView(
          return@setContent
        }
  
 +      KeepScreenOnAtMaxBrightness(hostActivity)
 +
 +      CompositionLocalProvider(LocalContext provides detectorContext) {
++      // [patch] Time Control theme, always light (was LivenessColorScheme.default(),
++      // which follows the system dark mode).
        MaterialTheme(
-         colorScheme = LivenessColorScheme.default()
+-        colorScheme = LivenessColorScheme.default()
++        colorScheme = TimeControlLivenessTheme.colorScheme,
++        shapes = TimeControlLivenessTheme.shapes,
++        typography = TimeControlLivenessTheme.typography
        ) {
-@@ -161,6 +175,7 @@ class FaceLivenessDetectorExpoView(
+         FaceLivenessDetector(
+           sessionId = currentSessionId,
+@@ -161,6 +187,7 @@ class FaceLivenessDetectorExpoView(
            }
          )
        }
@@ -51,7 +67,7 @@ index b603f84..3aaa3aa 100644
      }
    }
  
-@@ -236,3 +251,53 @@ class FaceLivenessDetectorExpoView(
+@@ -236,3 +263,90 @@ class FaceLivenessDetectorExpoView(
    }
  
  }
@@ -103,5 +119,42 @@ index b603f84..3aaa3aa 100644
 +      }
 +      window.attributes = window.attributes.apply { screenBrightness = previousBrightness }
 +    }
++  }
++}
++
++// [patch] Time Control theme for the detector. Values mirror
++// src/constants/colors.ts; keep them in sync. Starts from Amplify's light
++// scheme so tokens not overridden here keep the library's light values, and
++// never reads isSystemInDarkTheme(), so the detector stays light even when
++// the device is in dark mode. Tokens read by the detector (amplify liveness
++// 1.10.0): primary/onPrimary (oval, instruction pill), background/onBackground
++// (camera frame, cancel X, REC chip, messages), error/onError (error pill),
++// surface (preview), shapes.small (pills), headlineLarge (centered messages).
++private object TimeControlLivenessTheme {
++  private val PRIMARY_COLOR = Color(0xFF2563EB)
++  private val HEADER_NAVY = Color(0xFF142157)
++  private val ERROR_COLOR = Color(0xFFDC2626)
++  private val PRIMARY_TINT_BACKGROUND = Color(0xFFDBEAFE)
++
++  val colorScheme: ColorScheme = LivenessColorScheme.Defaults.lightColorScheme.copy(
++    primary = PRIMARY_COLOR,
++    onPrimary = Color.White,
++    background = Color.White,
++    onBackground = HEADER_NAVY,
++    error = ERROR_COLOR,
++    onError = Color.White,
++    surface = PRIMARY_TINT_BACKGROUND
++  )
++
++  val shapes: Shapes = Shapes().copy(small = RoundedCornerShape(12.dp))
++
++  val typography: Typography = Typography().let { base ->
++    base.copy(
++      headlineLarge = base.headlineLarge.copy(
++        fontSize = 24.sp,
++        lineHeight = 32.sp,
++        fontWeight = FontWeight.SemiBold
++      )
++    )
 +  }
 +}

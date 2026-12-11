@@ -1,5 +1,15 @@
 const { withSettingsGradle } = require("expo/config-plugins");
 
+/**
+ * expo-face-liveness-for-aws-amplify inserta en settings.gradle un
+ * `pluginManagement { repositories { mavenCentral() } ... }`. Declarar
+ * cualquier repositorio ahí reemplaza los de Gradle por defecto, y sin
+ * gradlePluginPortal()/google() el build no resuelve los plugins de Android.
+ * Este mod agrega los que falten al bloque existente (o lo crea), es
+ * idempotente y no depende del orden de los plugins: si corriera antes que el
+ * de liveness, Gradle suma ambos bloques `repositories`.
+ */
+
 const REPOSITORIES = ["gradlePluginPortal()", "google()"];
 
 function blockEnd(contents, openBrace) {

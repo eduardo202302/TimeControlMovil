@@ -47,6 +47,11 @@ export type TabletPunchState =
 export interface TabletPunchFlow {
   state: TabletPunchState;
   attempts: number;
+  /**
+   * La última verificación no llegó a evaluar el rostro (red, sesión, cámara,
+   * servicio). Solo se marca en idle; el siguiente start/cancel/fail la limpia.
+   */
+  unavailable?: true;
 }
 
 export const MAX_FACE_ATTEMPTS = 2;
@@ -54,6 +59,8 @@ export const AUTO_RETURN_SECONDS = 30;
 export const BLOCKED_MESSAGE =
   "No pudimos validar tu identidad después de varios intentos. Por favor, comunícate con el administrador para continuar.";
 export const NO_ACTION_MESSAGE = "No hay acciones disponibles en este momento según tu horario.";
+export const UNAVAILABLE_MESSAGE =
+  "No se pudo iniciar la verificación. Revisa la conexión e inténtalo de nuevo.";
 
 export const INITIAL_TABLET_PUNCH_FLOW: TabletPunchFlow = { state: "idle", attempts: 0 };
 
@@ -98,6 +105,166 @@ export function canReturnToIdle(flow: TabletPunchFlow): boolean {
 
 export function hasFailedAttempt(flow: TabletPunchFlow): boolean {
   return flow.state === "idle" && flow.attempts > 0;
+}
+
+export function isVerificationUnavailable(flow: TabletPunchFlow): boolean {
+  return flow.state === "idle" && flow.unavailable === true;
+}
+
+/**
+ * Subestados de idle con captura real (solo __DEV__): "rest" muestra la
+ * silueta sin cámara; "preview" muestra la cámara frontal en vivo dentro del
+ * óvalo. El 1.er toque enciende la vista previa, el 2.º inicia el detector.
+ */
+export type TabletIdleView = "rest" | "preview";
+
+/**
+ * Acceso a la cámara para la vista previa: "granted" con permiso, "askable" si
+ * aún se puede pedir, "unavailable" sin captura real, sin permiso (denegado
+ * para siempre o aún sin leer) o tras un error al montar la cámara.
+ */
+export type TabletCameraAccess = "granted" | "askable" | "unavailable";
+
+export type TabletIdleTap = "openPreview" | "requestPermission" | "startRecognition";
+
+/** Segundos de vista previa sin 2.º toque antes de apagar la cámara. */
+export const PREVIEW_IDLE_SECONDS = 30;
+/**
+ * Espera para que CameraX suelte la cámara entre la vista previa (expo-camera)
+ * y el detector de Amplify. Ambos usan el mismo ProcessCameraProvider y hacen
+ * unbindAll() al soltarla, así que el siguiente no debe bindear hasta que el
+ * anterior terminó de desmontarse.
+ */
+export const CAMERA_RELEASE_MS = 400;
+/** Si la vista previa aún no abría la cámara, su bind puede seguir en curso. */
+export const CAMERA_RELEASE_NOT_READY_MS = 1000;
+
+export const IDLE_BAND_START = "Toca la imagen para Registrar Acceso";
+export const IDLE_BAND_OPEN_PREVIEW = "Toca la imagen para encender la cámara";
+export const IDLE_BAND_PREVIEW = "Toca de nuevo para Registrar Acceso";
+export const IDLE_BAND_SUBTITLE = "Mira de frente a la cámara";
+
+export function resolveIdleTap(view: TabletIdleView, access: TabletCameraAccess): TabletIdleTap {
+  if (view === "preview" || access === "unavailable") return "startRecognition";
+  return access === "granted" ? "openPreview" : "requestPermission";
+}
+
+export interface TabletIdleBand {
+  title: string;
+  subtitle: string | null;
+  a11yLabel: string;
+}
+
+export function getIdleBand(view: TabletIdleView, access: TabletCameraAccess): TabletIdleBand {
+  if (view === "preview") {
+    return { title: IDLE_BAND_PREVIEW, subtitle: null, a11yLabel: "Registrar Acceso" };
+  }
+  if (access === "unavailable") {
+    return { title: IDLE_BAND_START, subtitle: IDLE_BAND_SUBTITLE, a11yLabel: "Registrar Acceso" };
+  }
+  return {
+    title: IDLE_BAND_OPEN_PREVIEW,
+    subtitle: IDLE_BAND_SUBTITLE,
+    a11yLabel: "Encender la cámara",
+  };
+}
+
+/**
+ * Sin captura real (producción), con la vista previa caída o sin permiso que
+ * se pueda pedir, idle se comporta como siempre: silueta y 1 toque = detector.
+ */
+export function getCameraAccess(input: {
+  liveCapture: boolean;
+  previewFailed: boolean;
+  permission: { granted: boolean; canAskAgain: boolean } | null;
+}): TabletCameraAccess {
+  const { liveCapture, previewFailed, permission } = input;
+  if (!liveCapture || previewFailed || !permission) return "unavailable";
+  if (permission.granted) return "granted";
+  return permission.canAskAgain ? "askable" : "unavailable";
+}
+
+export function isCameraPreviewVisible(
+  flow: TabletPunchFlow,
+  view: TabletIdleView,
+  access: TabletCameraAccess,
+): boolean {
+  return flow.state === "idle" && view === "preview" && access === "granted";
+}
+
+/** Ms que la cámara queda reservada al desmontar la vista previa. */
+export function getPreviewReleaseMs(cameraReady: boolean): number {
+  return cameraReady ? CAMERA_RELEASE_MS : CAMERA_RELEASE_NOT_READY_MS;
+}
+
+/** Ms que faltan para poder montar el siguiente usuario de la cámara. */
+export function getCameraWaitMs(nowMs: number, busyUntilMs: number): number {
+  return Math.max(0, busyUntilMs - nowMs);
+}
+
+/**
+ * Filas de la tarjeta "Verificando…". "Rostro detectado" siempre está hecha
+ * (el detector no avanza sin rostro); la fila activa la marca la fase.
+ */
+export type TabletCaptureStepId = "face" | "light" | "identify" | "action";
+export type TabletCaptureStepStatus = "done" | "active" | "pending";
+
+export const TABLET_CAPTURE_STEPS: readonly { id: TabletCaptureStepId; label: string }[] = [
+  { id: "face", label: "Rostro detectado" },
+  { id: "light", label: "Prueba de luz" },
+  { id: "identify", label: "Identificación" },
+  { id: "action", label: "Acción según tu horario" },
+];
+
+/** "light": detector en curso; "identify": tras onAnalysisComplete; "action": ya identificado. */
+export type TabletCapturePhase = Exclude<TabletCaptureStepId, "face">;
+
+export function getCapturePhase(input: {
+  analysisComplete: boolean;
+  identified: boolean;
+}): TabletCapturePhase {
+  if (input.identified) return "action";
+  return input.analysisComplete ? "identify" : "light";
+}
+
+export function getCaptureSteps(
+  phase: TabletCapturePhase,
+): { id: TabletCaptureStepId; label: string; status: TabletCaptureStepStatus }[] {
+  const activeIndex = TABLET_CAPTURE_STEPS.findIndex((step) => step.id === phase);
+  return TABLET_CAPTURE_STEPS.map((step, index) => ({
+    ...step,
+    status: index < activeIndex ? "done" : index === activeIndex ? "active" : "pending",
+  }));
+}
+
+/** Evento del reductor que corresponde a un fin de captura sin reconocimiento. */
+export type LivenessErrorEvent = "cancel" | "fail" | "unavailable";
+
+/** El usuario tocó la X del detector. */
+const LIVENESS_CANCEL_CODES = new Set(["UserCancelledException"]);
+
+/**
+ * La persona no completó el reto a tiempo (no puso la cara en el óvalo, o la
+ * sesión venció durante el reto): esto sí cuenta como intento.
+ */
+const LIVENESS_ATTEMPT_CODES = new Set([
+  "FaceInOvalMatchExceededTimeLimitException",
+  "SessionTimedOutException",
+]);
+
+/**
+ * Clasifica el `code` del onError del detector nativo (nombre de la subclase
+ * de FaceLivenessDetectionException). Todo lo que no es cancelación ni culpa
+ * de la persona (AccessDenied, SessionNotFound, CameraPermissionDenied,
+ * VideoEncoding/VideoMuxing, UnsupportedChallengeType, el genérico
+ * FaceLivenessDetectionException de servicio/validación/red y cualquier código
+ * nuevo o ausente) es "unavailable": vuelve a la espera sin gastar intento.
+ */
+export function classifyLivenessError(code: string | number | undefined): LivenessErrorEvent {
+  const key = String(code ?? "");
+  if (LIVENESS_CANCEL_CODES.has(key)) return "cancel";
+  if (LIVENESS_ATTEMPT_CODES.has(key)) return "fail";
+  return "unavailable";
 }
 
 export function getAttemptNumber(flow: TabletPunchFlow): number {
@@ -222,6 +389,7 @@ export type TabletPunchEvent =
   | { type: "start" }
   | { type: "cancel" }
   | { type: "fail" }
+  | { type: "unavailable" }
   | { type: "identified"; identity: TabletIdentifyResponse; action: TabletAction | null }
   | { type: "punched"; result: TabletPunchResult; reason?: Tag }
   | { type: "punchFailed" }
@@ -240,14 +408,19 @@ export function reduceTabletPunch(
   switch (event.type) {
     case "start":
       return canStartRecognition(flow)
-        ? { flow: { ...flow, state: "recognizing" }, session: null }
+        ? { flow: { state: "recognizing", attempts: flow.attempts }, session: null }
         : machine;
     case "cancel":
-      if (flow.state === "recognizing") return { flow: { ...flow, state: "idle" }, session: null };
+      if (flow.state === "recognizing") {
+        return { flow: { state: "idle", attempts: flow.attempts }, session: null };
+      }
       return flow.state === "reason" ? INITIAL_TABLET_PUNCH_MACHINE : machine;
     case "fail":
       if (flow.state !== "recognizing" || session) return machine;
       return { flow: failAttempt(flow), session: null };
+    case "unavailable":
+      if (flow.state !== "recognizing" || session) return machine;
+      return { flow: { state: "idle", attempts: flow.attempts, unavailable: true }, session: null };
     case "identified":
       if (flow.state !== "recognizing" || session) return machine;
       return {

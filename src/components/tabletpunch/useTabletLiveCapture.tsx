@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from "react";
 import { StyleSheet } from "react-native";
 import { createLivenessSession } from "../../utils/tabletPunchApi";
+import { classifyLivenessError, type LivenessErrorEvent } from "../../utils/tabletPunchRules";
 
 /**
  * Captura real con el detector de Amplify embebido en el panel de cámara.
@@ -8,13 +9,15 @@ import { createLivenessSession } from "../../utils/tabletPunchApi";
  */
 export const LIVE_FACE_CAPTURE_ENABLED = __DEV__;
 
-/** `code` que envía la vista nativa cuando el usuario toca la X del detector. */
-const USER_CANCELLED_CODE = "UserCancelledException";
-
 type LivenessModule = typeof import("expo-face-liveness-for-aws-amplify");
 
-export type LiveCaptureStart = "started" | "failed" | "stale";
-export type LiveCaptureOutcome = "complete" | "failed" | "cancelled";
+/** "unavailable": no se pudo crear la sesión, importar el módulo o pasar credenciales. */
+export type LiveCaptureStart = "started" | "unavailable" | "stale";
+/** "complete" o el evento del reductor según el `code` del onError nativo. */
+export type LiveCaptureOutcome = "complete" | LivenessErrorEvent;
+
+const wait = (ms: number) =>
+  ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
 
 interface LiveCapture {
   runId: number;
@@ -29,6 +32,10 @@ interface LiveCapture {
  * monta el detector ni dispara el resultado. Las credenciales STS solo pasan
  * por `setAuthCredentials` (nunca a estado ni a logs) y se borran del módulo
  * nativo al terminar; el sessionId vive solo mientras el detector está montado.
+ *
+ * `cameraWaitMs` es el tiempo que la vista previa de expo-camera necesita para
+ * soltar la cámara: se espera en paralelo con la creación de la sesión y
+ * siempre antes de setAuthCredentials y de montar el detector.
  */
 export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) => void) {
   const [capture, setCapture] = useState<LiveCapture | null>(null);
@@ -45,13 +52,13 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
     release();
   }, [release]);
 
-  const start = useCallback(async (): Promise<LiveCaptureStart> => {
+  const start = useCallback(async (cameraWaitMs = 0): Promise<LiveCaptureStart> => {
     const runId = ++runIdRef.current;
     const isCurrent = () => runIdRef.current === runId;
     try {
-      const session = await createLivenessSession();
+      const [session] = await Promise.all([createLivenessSession(), wait(cameraWaitMs)]);
       if (!isCurrent()) return "stale";
-      if (!session.ok) return "failed";
+      if (!session.ok) return "unavailable";
       const liveness = await import("expo-face-liveness-for-aws-amplify");
       moduleRef.current = liveness;
       if (!isCurrent()) return "stale";
@@ -68,7 +75,7 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
       });
       return "started";
     } catch {
-      return isCurrent() ? "failed" : "stale";
+      return isCurrent() ? "unavailable" : "stale";
     }
   }, []);
 
@@ -87,12 +94,7 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
       region={capture.region}
       disableStartView
       onAnalysisComplete={() => finish(capture.runId, "complete")}
-      onError={(event) =>
-        finish(
-          capture.runId,
-          event.nativeEvent.code === USER_CANCELLED_CODE ? "cancelled" : "failed",
-        )
-      }
+      onError={(event) => finish(capture.runId, classifyLivenessError(event.nativeEvent.code))}
     />
   ) : null;
 

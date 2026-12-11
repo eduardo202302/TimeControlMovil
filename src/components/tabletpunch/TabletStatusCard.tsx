@@ -1,6 +1,16 @@
 import { Ionicons } from "@expo/vector-icons";
-import React from "react";
-import { ActivityIndicator, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import React, { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Text,
+  TouchableOpacity,
+  View,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import SectionIcon from "@/components/ui/SectionIcon";
 import {
   ERROR_COLOR,
@@ -21,13 +31,19 @@ import {
   formatRDMarkedDay,
   formatRemainingAttempts,
   getAttemptNumber,
+  getCaptureSteps,
   getStatusTint,
   getTabletHistory,
   getTabletPunchDetail,
   hasFailedAttempt,
+  isVerificationUnavailable,
   NO_ACTION_MESSAGE,
+  type TabletCapturePhase,
+  type TabletCaptureStepId,
+  type TabletCaptureStepStatus,
   type TabletPunchFlow,
   type TabletPunchSession,
+  UNAVAILABLE_MESSAGE,
 } from "../../utils/tabletPunchRules";
 import TabletDayHistory from "./TabletDayHistory";
 import type { TabletPunchStyles } from "./tabletPunchStyles";
@@ -40,14 +56,31 @@ const CATEGORY_ICONS: Record<PunchCategory, keyof typeof Ionicons.glyphMap> = {
 
 const ACTION_CHIPS = ["Inicio / Fin Jornada", "Inicio / Fin Almuerzo", "Inicio / Fin Break"];
 
+/**
+ * Captura real en curso (solo __DEV__): las filas siguen la fase, la prueba de
+ * luz usa una barra indeterminada y el Cancelar vive en la tarjeta (el panel
+ * izquierdo lo ocupa el detector).
+ */
+export interface TabletCaptureCard {
+  phase: TabletCapturePhase;
+  onCancel: () => void;
+}
+
 interface Props {
   flow: TabletPunchFlow;
   session: TabletPunchSession | null;
   onHistoryScroll: () => void;
+  capture?: TabletCaptureCard;
   styles: TabletPunchStyles;
 }
 
-export default function TabletStatusCard({ flow, session, onHistoryScroll, styles }: Props) {
+export default function TabletStatusCard({
+  flow,
+  session,
+  onHistoryScroll,
+  capture,
+  styles,
+}: Props) {
   const { scale } = useResponsive();
   const { state } = flow;
   const history = session && (
@@ -65,7 +98,7 @@ export default function TabletStatusCard({ flow, session, onHistoryScroll, style
       </View>
       <View style={styles.infoBody}>
         {state === "idle" && <IdleBody flow={flow} styles={styles} />}
-        {state === "recognizing" && <Steps styles={styles} />}
+        {state === "recognizing" && <Steps capture={capture} styles={styles} />}
         {state === "reason" && history}
         {state === "registered" && session && (
           <>
@@ -214,42 +247,163 @@ function IdleBody({ flow, styles }: { flow: TabletPunchFlow; styles: TabletPunch
           </View>
         ))}
       </View>
-      {hasFailedAttempt(flow) && (
+      {isVerificationUnavailable(flow) ? (
         <View style={styles.notice}>
-          <Ionicons name="alert-circle-outline" size={scale(24)} color={ERROR_COLOR} />
-          <Text style={styles.noticeText}>{formatRemainingAttempts(flow.attempts)}</Text>
+          <Ionicons name="cloud-offline-outline" size={scale(24)} color={ERROR_COLOR} />
+          <Text style={styles.noticeText}>{UNAVAILABLE_MESSAGE}</Text>
         </View>
+      ) : (
+        hasFailedAttempt(flow) && (
+          <View style={styles.notice}>
+            <Ionicons name="alert-circle-outline" size={scale(24)} color={ERROR_COLOR} />
+            <Text style={styles.noticeText}>{formatRemainingAttempts(flow.attempts)}</Text>
+          </View>
+        )
       )}
     </>
   );
 }
 
-function Steps({ styles }: { styles: TabletPunchStyles }) {
-  const { scale } = useResponsive();
-  const iconSize = scale(24);
+/**
+ * Sin `capture` (flujo mock) se pinta como siempre: luz en curso con la barra
+ * fija. Con captura real, las filas salen de getCaptureSteps(phase).
+ */
+function Steps({
+  capture,
+  styles,
+}: {
+  capture?: TabletCaptureCard;
+  styles: TabletPunchStyles;
+}) {
   return (
     <>
+      {getCaptureSteps(capture?.phase ?? "light").map((step) => (
+        <StepRow
+          key={step.id}
+          id={step.id}
+          label={step.label}
+          status={step.status}
+          indeterminate={capture != null}
+          styles={styles}
+        />
+      ))}
+      {capture && (
+        <TouchableOpacity
+          style={styles.cardCancel}
+          onPress={capture.onCancel}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+        >
+          <Text style={styles.cardCancelText}>Cancelar</Text>
+        </TouchableOpacity>
+      )}
+    </>
+  );
+}
+
+function StepRow({
+  id,
+  label,
+  status,
+  indeterminate,
+  styles,
+}: {
+  id: TabletCaptureStepId;
+  label: string;
+  status: TabletCaptureStepStatus;
+  indeterminate: boolean;
+  styles: TabletPunchStyles;
+}) {
+  const { scale } = useResponsive();
+  const iconSize = scale(24);
+  if (status === "done") {
+    return (
       <View style={[styles.step, styles.stepDone]}>
         <Ionicons name="checkmark-circle-outline" size={iconSize} color={SUCCESS_COLOR} />
-        <Text style={styles.stepLabel}>Rostro detectado</Text>
+        <Text style={styles.stepLabel}>{label}</Text>
       </View>
-      <View style={[styles.step, styles.stepActive]}>
-        <View style={styles.stepHead}>
-          <ActivityIndicator color={PRIMARY_COLOR} />
-          <Text style={styles.stepLabel}>Prueba de luz</Text>
-          <Text style={styles.stepValue}>En curso</Text>
-        </View>
-        <View style={styles.progressTrack}>
-          <View style={styles.progressFill} />
-        </View>
+    );
+  }
+  if (status === "pending") {
+    return (
+      <View style={[styles.step, styles.stepPending]}>
+        <Ionicons name="ellipse-outline" size={iconSize} color={TEXT_PLACEHOLDER} />
+        <Text style={[styles.stepLabel, styles.stepLabelPending]}>{label}</Text>
       </View>
-      {["Identificación", "Acción según tu horario"].map((label) => (
-        <View key={label} style={[styles.step, styles.stepPending]}>
-          <Ionicons name="ellipse-outline" size={iconSize} color={TEXT_PLACEHOLDER} />
-          <Text style={[styles.stepLabel, styles.stepLabelPending]}>{label}</Text>
-        </View>
-      ))}
-    </>
+    );
+  }
+  return (
+    <View style={[styles.step, styles.stepActive]}>
+      <View style={styles.stepHead}>
+        <ActivityIndicator color={PRIMARY_COLOR} />
+        <Text style={styles.stepLabel}>{label}</Text>
+        <Text style={styles.stepValue}>En curso</Text>
+      </View>
+      {id === "light" &&
+        (indeterminate ? (
+          <IndeterminateBar styles={styles} />
+        ) : (
+          <View style={styles.progressTrack}>
+            <View style={styles.progressFill} />
+          </View>
+        ))}
+    </View>
+  );
+}
+
+const INDETERMINATE_SEGMENT = 0.4;
+const INDETERMINATE_MS = 1300;
+
+/**
+ * Barra sin porcentaje: un segmento recorre la pista en bucle. El detector no
+ * informa avance, así que no se simula progreso.
+ */
+function IndeterminateBar({ styles }: { styles: TabletPunchStyles }) {
+  const [trackWidth, setTrackWidth] = useState(0);
+  const [offset] = useState(() => new Animated.Value(0));
+  const segmentWidth = trackWidth * INDETERMINATE_SEGMENT;
+
+  useEffect(() => {
+    if (trackWidth === 0) return;
+    offset.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(offset, {
+        toValue: 1,
+        duration: INDETERMINATE_MS,
+        easing: Easing.inOut(Easing.quad),
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [trackWidth, offset]);
+
+  return (
+    <View
+      style={styles.progressTrack}
+      onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
+      accessibilityRole="progressbar"
+      accessibilityLabel="Prueba de luz en curso"
+    >
+      {trackWidth > 0 && (
+        <Animated.View
+          style={[
+            styles.progressSegment,
+            {
+              width: segmentWidth,
+              transform: [
+                {
+                  translateX: offset.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-segmentWidth, trackWidth],
+                  }),
+                },
+              ],
+            },
+          ]}
+        />
+      )}
+    </View>
   );
 }
 

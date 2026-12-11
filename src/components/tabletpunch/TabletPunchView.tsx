@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
+import { useCameraPermissions } from "expo-camera";
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { BackHandler, Pressable, Text, TouchableOpacity, View } from "react-native";
+import { BackHandler, Pressable, Text, View } from "react-native";
 import { TEXT_MUTED } from "@/constants/colors";
 import { useResponsive } from "@/constants/responsive";
 import {
@@ -17,18 +18,29 @@ import type { UserSchedule } from "../../../types/typeStore/SchoolStoreType";
 import type { Tag } from "../../utils/punchRules";
 import {
   buildTabletPunchInput,
+  CAMERA_RELEASE_MS,
   canReturnToIdle,
   canStartRecognition,
+  getCameraAccess,
+  getCameraWaitMs,
+  getCapturePhase,
+  getIdleBand,
+  getPreviewReleaseMs,
   getTabletPunchLayout,
   INITIAL_TABLET_PUNCH_MACHINE,
+  isCameraPreviewVisible,
   isTabletPunchRejected,
+  PREVIEW_IDLE_SECONDS,
   reduceTabletPunch,
+  resolveIdleTap,
   resolveTabletAction,
   ROTATE_TABLET_MESSAGE,
   UNSUPPORTED_DEVICE_MESSAGE,
   type TabletAction,
+  type TabletIdleView,
 } from "../../utils/tabletPunchRules";
 import TabletCameraPane from "./TabletCameraPane";
+import TabletCameraPreview from "./TabletCameraPreview";
 import TabletClockCard from "./TabletClockCard";
 import TabletStatusCard from "./TabletStatusCard";
 import { createTabletPunchStyles } from "./tabletPunchStyles";
@@ -60,6 +72,83 @@ export default function TabletPunchView() {
   const abortRef = useRef<AbortController | null>(null);
   const pendingRef = useRef<PendingPunch | null>(null);
   const { flow, session } = machine;
+
+  // Vista previa de la cámara en idle (solo __DEV__). La cámara la usan por
+  // turnos la vista previa y el detector: cameraBusyUntilRef marca hasta
+  // cuándo el último que la soltó puede seguir liberándola.
+  const [idleView, setIdleView] = useState<TabletIdleView>("rest");
+  const [previewFailed, setPreviewFailed] = useState(false);
+  // Captura real: onAnalysisComplete ya llegó (la tarjeta pasa a Identificación).
+  const [analysisComplete, setAnalysisComplete] = useState(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions({
+    get: LIVE_FACE_CAPTURE_ENABLED,
+  });
+  const previewMountedRef = useRef(false);
+  const cameraReadyRef = useRef(false);
+  const cameraBusyUntilRef = useRef(0);
+  const openPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestingPermissionRef = useRef(false);
+  const cameraAccess = getCameraAccess({
+    liveCapture: LIVE_FACE_CAPTURE_ENABLED,
+    previewFailed,
+    permission: cameraPermission,
+  });
+  const previewVisible = isCameraPreviewVisible(flow, idleView, cameraAccess);
+  const effectiveIdleView: TabletIdleView = previewVisible ? "preview" : "rest";
+
+  const markCameraBusy = useCallback((ms: number) => {
+    cameraBusyUntilRef.current = Math.max(cameraBusyUntilRef.current, Date.now() + ms);
+  }, []);
+
+  const cancelOpenPreview = useCallback(() => {
+    if (openPreviewTimerRef.current) clearTimeout(openPreviewTimerRef.current);
+    openPreviewTimerRef.current = null;
+  }, []);
+
+  /** Monta la vista previa cuando el detector terminó de soltar la cámara. */
+  const openPreview = useCallback(() => {
+    cancelOpenPreview();
+    const mount = () => {
+      openPreviewTimerRef.current = null;
+      cameraReadyRef.current = false;
+      previewMountedRef.current = true;
+      setIdleView("preview");
+    };
+    const waitMs = getCameraWaitMs(Date.now(), cameraBusyUntilRef.current);
+    if (waitMs === 0) mount();
+    else openPreviewTimerRef.current = setTimeout(mount, waitMs);
+  }, [cancelOpenPreview]);
+
+  /** Vuelve a reposo; si la vista previa estaba montada, reserva su liberación. */
+  const closePreview = useCallback(() => {
+    cancelOpenPreview();
+    if (previewMountedRef.current) {
+      previewMountedRef.current = false;
+      markCameraBusy(getPreviewReleaseMs(cameraReadyRef.current));
+    }
+    cameraReadyRef.current = false;
+    setIdleView("rest");
+  }, [cancelOpenPreview, markCameraBusy]);
+
+  const handlePreviewReady = useCallback(() => {
+    cameraReadyRef.current = true;
+  }, []);
+
+  // La cámara no abrió (ocupada, sin permiso, error): el siguiente toque va
+  // directo al detector como hoy; se vuelve a intentar tras usar el detector.
+  const handlePreviewError = useCallback(() => {
+    setPreviewFailed(true);
+    closePreview();
+  }, [closePreview]);
+
+  // Inactividad: sin 2.º toque, se apaga la cámara y se vuelve a reposo.
+  useEffect(() => {
+    if (!previewVisible) return;
+    const timer = setTimeout(closePreview, PREVIEW_IDLE_SECONDS * 1000);
+    return () => clearTimeout(timer);
+  }, [previewVisible, closePreview]);
+
+  useEffect(() => cancelOpenPreview, [cancelOpenPreview]);
 
   const abortPending = useCallback(() => {
     abortRef.current?.abort();
@@ -143,14 +232,18 @@ export default function TabletPunchView() {
     (outcome: LiveCaptureOutcome) => {
       const controller = abortRef.current;
       if (!controller) return;
+      // El detector ya se desmontó: Amplify suelta la cámara (unbindAll).
+      markCameraBusy(CAMERA_RELEASE_MS);
+      setPreviewFailed(false);
       if (outcome === "complete") {
+        setAnalysisComplete(true);
         void runRecognition(controller);
         return;
       }
       abortPending();
-      dispatch({ type: outcome === "cancelled" ? "cancel" : "fail" });
+      dispatch({ type: outcome });
     },
-    [abortPending, runRecognition],
+    [abortPending, runRecognition, markCameraBusy],
   );
 
   const {
@@ -162,26 +255,59 @@ export default function TabletPunchView() {
   const stopPending = useCallback(() => {
     abortPending();
     stopLiveCapture();
-  }, [abortPending, stopLiveCapture]);
+    markCameraBusy(CAMERA_RELEASE_MS);
+  }, [abortPending, stopLiveCapture, markCameraBusy]);
 
   useEffect(() => stopPending, [stopPending]);
 
   const handleStart = useCallback(async () => {
     // abortRef es el candado síncrono contra el doble toque.
-    if (!canStartRecognition(flow) || abortRef.current) return;
+    if (!canStartRecognition(flow) || abortRef.current || requestingPermissionRef.current) return;
+    const tap = resolveIdleTap(effectiveIdleView, cameraAccess);
+    if (tap === "openPreview") {
+      openPreview();
+      return;
+    }
+    if (tap === "requestPermission") {
+      requestingPermissionRef.current = true;
+      try {
+        const permission = await requestCameraPermission();
+        if (permission.granted) openPreview();
+      } catch {
+        // Sin respuesta del sistema: se queda en reposo.
+      } finally {
+        requestingPermissionRef.current = false;
+      }
+      return;
+    }
+    // 2.º toque: se desmonta la vista previa antes de pedir la cámara para Amplify.
+    closePreview();
+    setAnalysisComplete(false);
     const controller = new AbortController();
     abortRef.current = controller;
     dispatch({ type: "start" });
     if (LIVE_FACE_CAPTURE_ENABLED) {
-      const started = await startLiveCapture();
-      if (started === "failed" && !controller.signal.aborted) {
+      const started = await startLiveCapture(
+        getCameraWaitMs(Date.now(), cameraBusyUntilRef.current),
+      );
+      // Fallo de red/sesión: vuelve a la espera sin gastar intento.
+      if (started === "unavailable" && !controller.signal.aborted) {
         abortRef.current = null;
-        dispatch({ type: "fail" });
+        dispatch({ type: "unavailable" });
       }
       return;
     }
     await runRecognition(controller);
-  }, [flow, startLiveCapture, runRecognition]);
+  }, [
+    flow,
+    effectiveIdleView,
+    cameraAccess,
+    openPreview,
+    closePreview,
+    requestCameraPermission,
+    startLiveCapture,
+    runRecognition,
+  ]);
 
   const handlePickReason = useCallback(
     (tag: Tag) => {
@@ -233,6 +359,10 @@ export default function TabletPunchView() {
   }
 
   const canReturn = canReturnToIdle(flow);
+  // Captura real en curso (solo __DEV__): misma tarjeta clara del mock, con
+  // las filas según la fase y el Cancelar dentro de la tarjeta.
+  const liveCapturing = LIVE_FACE_CAPTURE_ENABLED && flow.state === "recognizing";
+  const capturePhase = getCapturePhase({ analysisComplete, identified: session != null });
 
   return (
     <Pressable
@@ -253,31 +383,31 @@ export default function TabletPunchView() {
         onPickReason={handlePickReason}
         onAutoReturn={handleReset}
         liveDetector={liveDetector}
+        cameraPreview={
+          previewVisible ? (
+            <TabletCameraPreview
+              onReady={handlePreviewReady}
+              onMountError={handlePreviewError}
+              styles={styles}
+            />
+          ) : undefined
+        }
+        idleBand={getIdleBand(effectiveIdleView, cameraAccess)}
+        cancelInCard={liveCapturing}
+        // Hoy el backend no devuelve la captura: siempre silueta.
+        capturedImageUri={undefined}
         styles={styles}
       />
-      {liveDetector ? (
-        // Negro puro durante el reto de luz: sin reloj ni textos claros.
-        <View style={[styles.panel, styles.capturePanel]}>
-          <TouchableOpacity
-            style={styles.captureCancel}
-            onPress={handleCancel}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-          >
-            <Text style={styles.captureCancelText}>Cancelar</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <View style={styles.panel}>
-          <TabletClockCard styles={styles} />
-          <TabletStatusCard
-            flow={flow}
-            session={session}
-            onHistoryScroll={restartCountdown}
-            styles={styles}
-          />
-        </View>
-      )}
+      <View style={styles.panel}>
+        <TabletClockCard styles={styles} />
+        <TabletStatusCard
+          flow={flow}
+          session={session}
+          onHistoryScroll={restartCountdown}
+          capture={liveCapturing ? { phase: capturePhase, onCancel: handleCancel } : undefined}
+          styles={styles}
+        />
+      </View>
     </Pressable>
   );
 }

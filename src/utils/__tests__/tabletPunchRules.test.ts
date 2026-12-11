@@ -18,8 +18,11 @@ import {
   AUTO_RETURN_SECONDS,
   BLOCKED_MESSAGE,
   buildTabletPunchInput,
+  CAMERA_RELEASE_MS,
+  CAMERA_RELEASE_NOT_READY_MS,
   canReturnToIdle,
   canStartRecognition,
+  classifyLivenessError,
   formatAttempt,
   formatPersonMeta,
   formatRDClock,
@@ -27,6 +30,12 @@ import {
   formatRDMarkedDay,
   formatRemainingAttempts,
   getAttemptNumber,
+  getCapturePhase,
+  getCaptureSteps,
+  getCameraAccess,
+  getCameraWaitMs,
+  getIdleBand,
+  getPreviewReleaseMs,
   getDisplayStatus,
   getInitials,
   getStatusTint,
@@ -34,15 +43,25 @@ import {
   getTabletPunchDetail,
   getTabletPunchLayout,
   hasFailedAttempt,
+  IDLE_BAND_OPEN_PREVIEW,
+  IDLE_BAND_PREVIEW,
+  IDLE_BAND_START,
+  IDLE_BAND_SUBTITLE,
   INITIAL_TABLET_PUNCH_FLOW,
+  isCameraPreviewVisible,
   INITIAL_TABLET_PUNCH_MACHINE,
+  isVerificationUnavailable,
   MAX_FACE_ATTEMPTS,
   NO_ACTION_MESSAGE,
   isTabletPunchRejected,
+  PREVIEW_IDLE_SECONDS,
   reduceTabletPunch,
+  resolveIdleTap,
   resolveTabletAction,
   ROTATE_TABLET_MESSAGE,
+  TABLET_CAPTURE_STEPS,
   TABLET_MIN_SIDE,
+  UNAVAILABLE_MESSAGE,
   UNSUPPORTED_DEVICE_MESSAGE,
   type TabletAction,
   type TabletPunchFlow,
@@ -67,6 +86,9 @@ describe("constantes", () => {
     );
     expect(NO_ACTION_MESSAGE).toBe(
       "No hay acciones disponibles en este momento según tu horario.",
+    );
+    expect(UNAVAILABLE_MESSAGE).toBe(
+      "No se pudo iniciar la verificación. Revisa la conexión e inténtalo de nuevo.",
     );
   });
 });
@@ -395,6 +417,89 @@ describe("reduceTabletPunch", () => {
       INITIAL_TABLET_PUNCH_MACHINE,
     );
     expect(run({ type: "punched", result: RESULT })).toBe(INITIAL_TABLET_PUNCH_MACHINE);
+    expect(run({ type: "unavailable" })).toBe(INITIAL_TABLET_PUNCH_MACHINE);
+  });
+});
+
+describe("verificación no disponible (no gasta intento)", () => {
+  const idleUnavailable: TabletPunchFlow = { state: "idle", attempts: 0, unavailable: true };
+
+  it("recognizing → idle con aviso y sin sumar intento", () => {
+    const machine = run({ type: "start" }, { type: "unavailable" });
+    expect(machine).toEqual({ flow: idleUnavailable, session: null });
+    expect(isVerificationUnavailable(machine.flow)).toBe(true);
+    expect(hasFailedAttempt(machine.flow)).toBe(false);
+  });
+
+  it("conserva los intentos previos y nunca bloquea", () => {
+    const machine = run(
+      { type: "start" },
+      { type: "fail" },
+      { type: "start" },
+      { type: "unavailable" },
+      { type: "start" },
+      { type: "unavailable" },
+      { type: "start" },
+      { type: "unavailable" },
+    );
+    expect(machine.flow).toEqual({ state: "idle", attempts: 1, unavailable: true });
+    expect(canStartRecognition(machine.flow)).toBe(true);
+  });
+
+  it("el aviso se limpia al volver a empezar, cancelar o fallar", () => {
+    const unavailable = run({ type: "start" }, { type: "unavailable" });
+    const restarted = reduceTabletPunch(unavailable, { type: "start" });
+    expect(restarted.flow).toEqual(recognizing);
+    expect(isVerificationUnavailable(restarted.flow)).toBe(false);
+    expect(reduceTabletPunch(restarted, { type: "cancel" }).flow).toEqual(idle);
+    expect(reduceTabletPunch(restarted, { type: "fail" }).flow).toEqual(idleFailed);
+  });
+
+  it("solo aplica en recognizing sin identidad", () => {
+    const identified = run({ type: "start" }, { type: "identified", identity: IDENTITY, action: ACTION });
+    expect(reduceTabletPunch(identified, { type: "unavailable" })).toBe(identified);
+    const blockedMachine = run({ type: "start" }, { type: "fail" }, { type: "start" }, { type: "fail" });
+    expect(reduceTabletPunch(blockedMachine, { type: "unavailable" })).toBe(blockedMachine);
+  });
+
+  it("isVerificationUnavailable solo en idle", () => {
+    expect(isVerificationUnavailable(idleUnavailable)).toBe(true);
+    expect(isVerificationUnavailable(idle)).toBe(false);
+    expect(isVerificationUnavailable({ state: "recognizing", attempts: 0, unavailable: true })).toBe(
+      false,
+    );
+  });
+});
+
+describe("classifyLivenessError", () => {
+  it("la X del detector cancela sin gastar intento", () => {
+    expect(classifyLivenessError("UserCancelledException")).toBe("cancel");
+  });
+
+  it("solo el tiempo agotado del reto gasta intento", () => {
+    expect(classifyLivenessError("FaceInOvalMatchExceededTimeLimitException")).toBe("fail");
+    expect(classifyLivenessError("SessionTimedOutException")).toBe("fail");
+  });
+
+  it.each([
+    "AccessDeniedException",
+    "SessionNotFoundException",
+    "CameraPermissionDeniedException",
+    "VideoEncodingException",
+    "VideoMuxingException",
+    "UnsupportedChallengeTypeException",
+    "FaceLivenessDetectionException",
+    "ServiceException",
+    "ValidationException",
+    "LIVENESS_ERROR",
+  ])("%s → unavailable", (code) => {
+    expect(classifyLivenessError(code)).toBe("unavailable");
+  });
+
+  it("código ausente, vacío o numérico → unavailable", () => {
+    expect(classifyLivenessError(undefined)).toBe("unavailable");
+    expect(classifyLivenessError("")).toBe("unavailable");
+    expect(classifyLivenessError(500)).toBe("unavailable");
   });
 });
 
@@ -482,5 +587,160 @@ describe("helpers de la vista", () => {
     ]);
     expect(rows.some((r) => r.isNew)).toBe(false);
     expect(getTabletHistory(session())).toEqual([]);
+  });
+});
+
+describe("vista previa de cámara en idle", () => {
+  it("constantes y textos de la banda", () => {
+    expect(PREVIEW_IDLE_SECONDS).toBe(30);
+    expect(IDLE_BAND_START).toBe("Toca la imagen para Registrar Acceso");
+    expect(IDLE_BAND_OPEN_PREVIEW).toBe("Toca la imagen para encender la cámara");
+    expect(IDLE_BAND_PREVIEW).toBe("Toca de nuevo para Registrar Acceso");
+    expect(IDLE_BAND_SUBTITLE).toBe("Mira de frente a la cámara");
+  });
+
+  it("acceso: producción, error de vista previa o sin permiso → unavailable", () => {
+    const granted = { granted: true, canAskAgain: true };
+    expect(getCameraAccess({ liveCapture: false, previewFailed: false, permission: granted })).toBe(
+      "unavailable",
+    );
+    expect(getCameraAccess({ liveCapture: true, previewFailed: true, permission: granted })).toBe(
+      "unavailable",
+    );
+    expect(getCameraAccess({ liveCapture: true, previewFailed: false, permission: null })).toBe(
+      "unavailable",
+    );
+    expect(
+      getCameraAccess({
+        liveCapture: true,
+        previewFailed: false,
+        permission: { granted: false, canAskAgain: false },
+      }),
+    ).toBe("unavailable");
+  });
+
+  it("acceso: con permiso → granted; pendiente → askable", () => {
+    expect(
+      getCameraAccess({
+        liveCapture: true,
+        previewFailed: false,
+        permission: { granted: true, canAskAgain: false },
+      }),
+    ).toBe("granted");
+    expect(
+      getCameraAccess({
+        liveCapture: true,
+        previewFailed: false,
+        permission: { granted: false, canAskAgain: true },
+      }),
+    ).toBe("askable");
+  });
+
+  it("1.er toque en reposo enciende la vista previa (o pide permiso); 2.º toque inicia", () => {
+    expect(resolveIdleTap("rest", "granted")).toBe("openPreview");
+    expect(resolveIdleTap("rest", "askable")).toBe("requestPermission");
+    expect(resolveIdleTap("preview", "granted")).toBe("startRecognition");
+  });
+
+  it("sin vista previa disponible, 1 toque inicia como hoy", () => {
+    expect(resolveIdleTap("rest", "unavailable")).toBe("startRecognition");
+    expect(resolveIdleTap("preview", "unavailable")).toBe("startRecognition");
+  });
+
+  it("banda según subestado", () => {
+    expect(getIdleBand("rest", "unavailable")).toEqual({
+      title: IDLE_BAND_START,
+      subtitle: IDLE_BAND_SUBTITLE,
+      a11yLabel: "Registrar Acceso",
+    });
+    expect(getIdleBand("rest", "granted")).toEqual({
+      title: IDLE_BAND_OPEN_PREVIEW,
+      subtitle: IDLE_BAND_SUBTITLE,
+      a11yLabel: "Encender la cámara",
+    });
+    expect(getIdleBand("rest", "askable").title).toBe(IDLE_BAND_OPEN_PREVIEW);
+    expect(getIdleBand("preview", "granted")).toEqual({
+      title: IDLE_BAND_PREVIEW,
+      subtitle: null,
+      a11yLabel: "Registrar Acceso",
+    });
+  });
+
+  it("la vista previa solo se ve en idle, en preview y con permiso", () => {
+    expect(isCameraPreviewVisible(idle, "preview", "granted")).toBe(true);
+    expect(isCameraPreviewVisible(idleFailed, "preview", "granted")).toBe(true);
+    expect(isCameraPreviewVisible(idle, "rest", "granted")).toBe(false);
+    expect(isCameraPreviewVisible(idle, "preview", "askable")).toBe(false);
+    expect(isCameraPreviewVisible(idle, "preview", "unavailable")).toBe(false);
+    expect(isCameraPreviewVisible(recognizing, "preview", "granted")).toBe(false);
+    expect(isCameraPreviewVisible(registered, "preview", "granted")).toBe(false);
+    expect(isCameraPreviewVisible(blocked, "preview", "granted")).toBe(false);
+  });
+
+  it("entrega de la cámara: espera según si la vista previa llegó a abrir", () => {
+    expect(getPreviewReleaseMs(true)).toBe(CAMERA_RELEASE_MS);
+    expect(getPreviewReleaseMs(false)).toBe(CAMERA_RELEASE_NOT_READY_MS);
+    expect(CAMERA_RELEASE_NOT_READY_MS).toBeGreaterThan(CAMERA_RELEASE_MS);
+  });
+
+  it("espera restante hasta que la cámara quede libre", () => {
+    expect(getCameraWaitMs(1_000, 0)).toBe(0);
+    expect(getCameraWaitMs(1_000, 1_000)).toBe(0);
+    expect(getCameraWaitMs(1_000, 1_400)).toBe(400);
+    expect(getCameraWaitMs(2_000, 1_400)).toBe(0);
+  });
+});
+
+describe("filas de la tarjeta Verificando…", () => {
+  const statuses = (phase: Parameters<typeof getCaptureSteps>[0]) =>
+    getCaptureSteps(phase).map((step) => `${step.label}: ${step.status}`);
+
+  it("orden y textos de las filas", () => {
+    expect(TABLET_CAPTURE_STEPS.map((step) => step.label)).toEqual([
+      "Rostro detectado",
+      "Prueba de luz",
+      "Identificación",
+      "Acción según tu horario",
+    ]);
+  });
+
+  it("fase según el avance de la captura", () => {
+    expect(getCapturePhase({ analysisComplete: false, identified: false })).toBe("light");
+    expect(getCapturePhase({ analysisComplete: true, identified: false })).toBe("identify");
+    expect(getCapturePhase({ analysisComplete: true, identified: true })).toBe("action");
+    expect(getCapturePhase({ analysisComplete: false, identified: true })).toBe("action");
+  });
+
+  it("detector montado: luz en curso, identificación y acción pendientes", () => {
+    expect(statuses("light")).toEqual([
+      "Rostro detectado: done",
+      "Prueba de luz: active",
+      "Identificación: pending",
+      "Acción según tu horario: pending",
+    ]);
+  });
+
+  it("tras onAnalysisComplete: luz hecha, identificación en curso", () => {
+    expect(statuses("identify")).toEqual([
+      "Rostro detectado: done",
+      "Prueba de luz: done",
+      "Identificación: active",
+      "Acción según tu horario: pending",
+    ]);
+  });
+
+  it("identificado: acción según horario en curso", () => {
+    expect(statuses("action")).toEqual([
+      "Rostro detectado: done",
+      "Prueba de luz: done",
+      "Identificación: done",
+      "Acción según tu horario: active",
+    ]);
+  });
+
+  it("siempre hay exactamente una fila activa", () => {
+    for (const phase of ["light", "identify", "action"] as const) {
+      expect(getCaptureSteps(phase).filter((step) => step.status === "active")).toHaveLength(1);
+    }
   });
 });

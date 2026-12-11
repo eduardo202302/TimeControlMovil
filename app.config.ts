@@ -19,6 +19,10 @@ const googleMapsAndroidApiKey =
 const version = `${appVersion.major}.${appVersion.minor}.${appVersion.patch}`;
 const runtimeVersion = `${appVersion.major}.0.0`;
 
+/** Mismo texto para el detector de liveness y la vista previa de tabletpunch. */
+const cameraPermission =
+  "La cámara se usa para la verificación facial al registrar el ponche.";
+
 const config: ExpoConfig = {
   name: "Time Control App",
   slug: "timeControlMovil",
@@ -86,13 +90,18 @@ const config: ExpoConfig = {
         motionUsagePermission: false,
       },
     ],
+    // settings.gradle: el plugin de liveness declara pluginManagement.repositories
+    // solo con mavenCentral(), lo que quita los repos por defecto de Gradle; este
+    // los repone (gradlePluginPortal, google) y sobrevive a prebuild --clean.
     "./plugins/withPluginManagementRepos",
+    // Textos en español del detector de Amplify (res/values/strings.xml).
+    "./plugins/withLivenessStrings",
+    ["expo-face-liveness-for-aws-amplify", { cameraPermission }],
+    // Vista previa en vivo en la espera de tabletpunch (solo __DEV__): sin
+    // audio ni escáner de códigos (evita ML Kit en el build).
     [
-      "expo-face-liveness-for-aws-amplify",
-      {
-        cameraPermission:
-          "La cámara se usa para la verificación facial al registrar el ponche.",
-      },
+      "expo-camera",
+      { cameraPermission, recordAudioAndroid: false, barcodeScannerEnabled: false },
     ],
   ],
   experiments: {
