@@ -13,10 +13,12 @@ type LivenessModule = typeof import("expo-face-liveness-for-aws-amplify");
 
 /** "unavailable": no se pudo crear la sesión, importar el módulo o pasar credenciales. */
 export type LiveCaptureStart = "started" | "unavailable" | "stale";
-/** "complete" o el evento del reductor según el `code` del onError nativo. */
-export type LiveCaptureOutcome = "complete" | LivenessErrorEvent;
+/** "complete" con su sessionId o el evento del reductor según el `code` del onError nativo. */
+export type LiveCaptureOutcome = { kind: "complete"; sessionId: string } | LivenessErrorEvent;
 
-const wait = (ms: number) =>
+export const tabletLog = (...args: unknown[]) => console.log("[tabletpunch]", ...args);
+
+export const wait = (ms: number) =>
   ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
 
 interface LiveCapture {
@@ -31,11 +33,12 @@ interface LiveCapture {
  * invalidan, así una sesión que llega tarde (cancelada o reemplazada) no
  * monta el detector ni dispara el resultado. Las credenciales STS solo pasan
  * por `setAuthCredentials` (nunca a estado ni a logs) y se borran del módulo
- * nativo al terminar; el sessionId vive solo mientras el detector está montado.
+ * nativo al terminar.
  *
- * `cameraWaitMs` es el tiempo que la vista previa de expo-camera necesita para
- * soltar la cámara: se espera en paralelo con la creación de la sesión y
- * siempre antes de setAuthCredentials y de montar el detector.
+ * `handoffCamera` corre solo cuando la sesión ya está lista y antes de
+ * setAuthCredentials y de montar el detector: ahí quien tenga la cámara (la
+ * vista previa de expo-camera) la suelta y se espera su liberación. Si la
+ * sesión falla no se llama, así la vista previa sigue viva.
  */
 export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) => void) {
   const [capture, setCapture] = useState<LiveCapture | null>(null);
@@ -52,32 +55,44 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
     release();
   }, [release]);
 
-  const start = useCallback(async (cameraWaitMs = 0): Promise<LiveCaptureStart> => {
-    const runId = ++runIdRef.current;
-    const isCurrent = () => runIdRef.current === runId;
-    try {
-      const [session] = await Promise.all([createLivenessSession(), wait(cameraWaitMs)]);
-      if (!isCurrent()) return "stale";
-      if (!session.ok) return "unavailable";
-      const liveness = await import("expo-face-liveness-for-aws-amplify");
-      moduleRef.current = liveness;
-      if (!isCurrent()) return "stale";
-      await liveness.setAuthCredentials(session.credentials);
-      if (!isCurrent()) {
-        liveness.clearAuthCredentials().catch(() => {});
-        return "stale";
+  const start = useCallback(
+    async (handoffCamera?: () => Promise<void>): Promise<LiveCaptureStart> => {
+      const runId = ++runIdRef.current;
+      const isCurrent = () => runIdRef.current === runId;
+      try {
+        const sessionStart = Date.now();
+        const session = await createLivenessSession();
+        tabletLog("sesión:", session.ok ? "ok" : "falló", `${Date.now() - sessionStart} ms`);
+        if (!isCurrent()) return "stale";
+        if (!session.ok) {
+          tabletLog("no disponible (sesión):", session.message);
+          return "unavailable";
+        }
+        const liveness = await import("expo-face-liveness-for-aws-amplify");
+        moduleRef.current = liveness;
+        if (!isCurrent()) return "stale";
+        await handoffCamera?.();
+        if (!isCurrent()) return "stale";
+        await liveness.setAuthCredentials(session.credentials);
+        if (!isCurrent()) {
+          liveness.clearAuthCredentials().catch(() => {});
+          return "stale";
+        }
+        setCapture({
+          runId,
+          Detector: liveness.FaceLivenessDetectorView,
+          sessionId: session.sessionId,
+          region: session.region,
+        });
+        return "started";
+      } catch (error: any) {
+        if (!isCurrent()) return "stale";
+        tabletLog("no disponible (captura):", error?.message ?? "error desconocido");
+        return "unavailable";
       }
-      setCapture({
-        runId,
-        Detector: liveness.FaceLivenessDetectorView,
-        sessionId: session.sessionId,
-        region: session.region,
-      });
-      return "started";
-    } catch {
-      return isCurrent() ? "unavailable" : "stale";
-    }
-  }, []);
+    },
+    [],
+  );
 
   const finish = (runId: number, outcome: LiveCaptureOutcome) => {
     if (runIdRef.current !== runId) return;
@@ -93,8 +108,14 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
       sessionId={capture.sessionId}
       region={capture.region}
       disableStartView
-      onAnalysisComplete={() => finish(capture.runId, "complete")}
-      onError={(event) => finish(capture.runId, classifyLivenessError(event.nativeEvent.code))}
+      onAnalysisComplete={() =>
+        finish(capture.runId, { kind: "complete", sessionId: capture.sessionId })
+      }
+      onError={(event) => {
+        const outcome = classifyLivenessError(event.nativeEvent.code);
+        tabletLog("detector onError:", event.nativeEvent.code ?? "sin código", "→", outcome);
+        finish(capture.runId, outcome);
+      }}
     />
   ) : null;
 

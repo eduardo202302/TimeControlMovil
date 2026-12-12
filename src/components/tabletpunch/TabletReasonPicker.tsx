@@ -1,6 +1,6 @@
 import React from "react";
 import { Text, TouchableOpacity, View } from "react-native";
-import type { TabletSchoolUser } from "@/constants/tabletPunchMock";
+import type { TabletSchoolUser } from "../../utils/tabletPunchApi";
 import type { Tag } from "../../utils/punchRules";
 import TabletPersonCard from "./TabletPersonCard";
 import type { TabletPunchStyles } from "./tabletPunchStyles";

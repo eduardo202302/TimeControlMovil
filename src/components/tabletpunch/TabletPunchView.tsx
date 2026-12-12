@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useCameraPermissions } from "expo-camera";
+import { useCameraPermissions, type CameraView } from "expo-camera";
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { BackHandler, Pressable, Text, View } from "react-native";
 import { TEXT_MUTED } from "@/constants/colors";
@@ -15,8 +15,18 @@ import {
 } from "@/constants/tabletPunchMock";
 import { useSchoolStore } from "../../../store/useSchoolStore";
 import type { UserSchedule } from "../../../types/typeStore/SchoolStoreType";
+import { expoLocationApi } from "../../utils/locationApi";
+import { getBestEffortCoordinates, type PunchCoordinates } from "../../utils/punchLocation";
 import type { Tag } from "../../utils/punchRules";
 import {
+  identifyByLiveness,
+  punchTablet,
+  toImageDataUri,
+  type PunchTabletResult,
+} from "../../utils/tabletPunchApi";
+import {
+  ATTEMPTS_RESET_SECONDS,
+  BREAK_NOT_AVAILABLE_MESSAGE,
   buildTabletPunchInput,
   CAMERA_RELEASE_MS,
   canReturnToIdle,
@@ -24,31 +34,49 @@ import {
   getCameraAccess,
   getCameraWaitMs,
   getCapturePhase,
+  getHandoffStage,
   getIdleBand,
   getPreviewReleaseMs,
   getTabletPunchLayout,
+  hasFailedAttempt,
   INITIAL_TABLET_PUNCH_MACHINE,
+  isBreakStartType,
   isCameraPreviewVisible,
-  isTabletPunchRejected,
+  isPreparingCamera,
+  LOCATION_UNAVAILABLE_MESSAGE,
+  parseDevCoordinates,
   PREVIEW_IDLE_SECONDS,
+  REASON_TIMEOUT_SECONDS,
   reduceTabletPunch,
   resolveIdleTap,
   resolveTabletAction,
   ROTATE_TABLET_MESSAGE,
   UNSUPPORTED_DEVICE_MESSAGE,
+  type CameraHandoffStage,
   type TabletAction,
   type TabletIdleView,
+  type TabletPunchEvent,
 } from "../../utils/tabletPunchRules";
 import TabletCameraPane from "./TabletCameraPane";
 import TabletCameraPreview from "./TabletCameraPreview";
+import TabletFrozenFrame from "./TabletFrozenFrame";
+import { deleteFrame, takeFrame } from "./tabletFrame";
 import TabletClockCard from "./TabletClockCard";
 import TabletStatusCard from "./TabletStatusCard";
 import { createTabletPunchStyles } from "./tabletPunchStyles";
 import {
   LIVE_FACE_CAPTURE_ENABLED,
+  tabletLog as log,
   useTabletLiveCapture,
   type LiveCaptureOutcome,
+  wait,
 } from "./useTabletLiveCapture";
+
+const LOCATION_TIMEOUT_MS = 10_000;
+
+const DEV_COORDINATES = __DEV__
+  ? parseDevCoordinates(process.env.EXPO_PUBLIC_TABLET_DEV_COORDS)
+  : null;
 
 interface PendingPunch {
   sessionId: string;
@@ -71,6 +99,10 @@ export default function TabletPunchView() {
   const [countdownKey, setCountdownKey] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const pendingRef = useRef<PendingPunch | null>(null);
+  const locationRef = useRef<Promise<PunchCoordinates | null> | null>(null);
+  const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [punchSending, setPunchSending] = useState(false);
+  const [activityKey, setActivityKey] = useState(0);
   const { flow, session } = machine;
 
   // Vista previa de la cámara en idle (solo __DEV__). La cámara la usan por
@@ -88,13 +120,34 @@ export default function TabletPunchView() {
   const cameraBusyUntilRef = useRef(0);
   const openPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestingPermissionRef = useRef(false);
+  const cameraRef = useRef<CameraView>(null);
+  // Paso vista previa → detector (2.º toque). frameUriRef es la única copia
+  // de la ruta del cuadro, para borrarlo pase lo que pase.
+  const [handoff, setHandoff] = useState<{
+    stage: Exclude<CameraHandoffStage, "detector">;
+    frameUri: string | null;
+  } | null>(null);
+  const frameUriRef = useRef<string | null>(null);
   const cameraAccess = getCameraAccess({
     liveCapture: LIVE_FACE_CAPTURE_ENABLED,
     previewFailed,
     permission: cameraPermission,
   });
-  const previewVisible = isCameraPreviewVisible(flow, idleView, cameraAccess);
-  const effectiveIdleView: TabletIdleView = previewVisible ? "preview" : "rest";
+  const previewVisible = isCameraPreviewVisible(
+    flow,
+    idleView,
+    cameraAccess,
+    handoff?.stage ?? null,
+  );
+  const effectiveIdleView: TabletIdleView =
+    previewVisible && flow.state === "idle" ? "preview" : "rest";
+
+  /** Quita el cuadro congelado y borra su archivo del caché. */
+  const clearHandoff = useCallback(() => {
+    deleteFrame(frameUriRef.current);
+    frameUriRef.current = null;
+    setHandoff(null);
+  }, []);
 
   const markCameraBusy = useCallback((ms: number) => {
     cameraBusyUntilRef.current = Math.max(cameraBusyUntilRef.current, Date.now() + ms);
@@ -141,12 +194,14 @@ export default function TabletPunchView() {
     closePreview();
   }, [closePreview]);
 
-  // Inactividad: sin 2.º toque, se apaga la cámara y se vuelve a reposo.
+  // Inactividad: sin 2.º toque, se apaga la cámara y se vuelve a reposo. No
+  // corre mientras se crea la sesión con la vista previa viva.
+  const previewWaiting = previewVisible && flow.state === "idle";
   useEffect(() => {
-    if (!previewVisible) return;
+    if (!previewWaiting) return;
     const timer = setTimeout(closePreview, PREVIEW_IDLE_SECONDS * 1000);
     return () => clearTimeout(timer);
-  }, [previewVisible, closePreview]);
+  }, [previewWaiting, closePreview]);
 
   useEffect(() => cancelOpenPreview, [cancelOpenPreview]);
 
@@ -154,15 +209,42 @@ export default function TabletPunchView() {
     abortRef.current?.abort();
     abortRef.current = null;
     pendingRef.current = null;
+    locationRef.current = null;
+    setPunchSending(false);
   }, []);
+
+  const endRun = useCallback((event: TabletPunchEvent) => {
+    abortRef.current = null;
+    pendingRef.current = null;
+    locationRef.current = null;
+    setPunchSending(false);
+    if (event.type !== "punched") setCapturedImage(null);
+    log("fin:", event.type, "message" in event ? event.message : "");
+    dispatch(event);
+  }, []);
+
+  const finishPunch = useCallback(
+    (result: PunchTabletResult, punchedAt: Date, reason?: Tag) => {
+      if (result.ok) {
+        endRun({ type: "punched", result: { status: result.event.status, punchedAt }, reason });
+      } else if (result.kind === "attempt") {
+        endRun({ type: "punchFailed" });
+      } else {
+        endRun({
+          type: result.kind === "message" ? "punchMessage" : "punchUnavailable",
+          message: result.message,
+        });
+      }
+    },
+    [endRun],
+  );
 
   const submitPunch = useCallback(async (controller: AbortController, tag?: Tag) => {
     const pending = pendingRef.current;
     if (!pending) return;
-    const response = await mockCreateTabletPunch(
+    const result = await mockCreateTabletPunch(
       {
         type: pending.action.type,
-        status: "",
         schoolUserId: pending.schoolUserId,
         sessionId: pending.sessionId,
         latitude: 0,
@@ -173,18 +255,8 @@ export default function TabletPunchView() {
       controller.signal,
     );
     if (controller.signal.aborted) return;
-    abortRef.current = null;
-    pendingRef.current = null;
-    if (isTabletPunchRejected(response)) {
-      dispatch({ type: "punchFailed" });
-      return;
-    }
-    dispatch({
-      type: "punched",
-      result: { status: response.data.status, punchedAt: pending.now },
-      reason: tag,
-    });
-  }, []);
+    finishPunch(result, pending.now, tag);
+  }, [finishPunch]);
 
   const runRecognition = useCallback(async (controller: AbortController) => {
     const liveness = await mockStartLivenessSession(controller.signal);
@@ -225,25 +297,96 @@ export default function TabletPunchView() {
     await submitPunch(controller);
   }, [todayHoliday, submitPunch]);
 
-  // Solo __DEV__: el detector real reemplaza la espera del mock. Al completar
-  // se sigue con el flujo mock (MOCK_FACE_RESULT), sin identify ni
-  // /punches/tablet reales.
+  const runLiveRecognition = useCallback(
+    async (controller: AbortController, sessionId: string) => {
+      log("identify: enviando");
+      const identified = await identifyByLiveness(sessionId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!identified.ok) {
+        log("identify:", identified.kind, identified.message);
+        endRun({ type: identified.kind === "attempt" ? "fail" : "unavailable" });
+        return;
+      }
+      const { identity, referenceImageBase64, livenessPassed } = identified;
+      log(
+        "identify: ok",
+        identity.schoolUser.id,
+        livenessPassed ? "liveness ok" : "liveness fallido",
+        referenceImageBase64 ? "con captura" : "sin captura",
+      );
+      if (livenessPassed && referenceImageBase64) {
+        setCapturedImage(toImageDataUri(referenceImageBase64));
+      }
+      const endOrFail = (event: TabletPunchEvent) =>
+        endRun(livenessPassed ? event : { type: "fail" });
+      const now = new Date();
+      const input = buildTabletPunchInput({
+        now,
+        userSchedules: identity.userSchedules,
+        punchesToday: identity.punchesToday,
+        companySettings: TABLET_MOCK_SCENARIOS[MOCK_SCENARIO].companySettings,
+        userSettings: identity.schoolUser.settings,
+        holiday: todayHoliday,
+      });
+      const action = resolveTabletAction({ ...input, hasBreakTags: MOCK_BREAK_TAGS.length > 0 });
+      log("acción:", action?.type ?? "ninguna");
+      if (livenessPassed) dispatch({ type: "identified", identity, action });
+      if (!action) {
+        if (!livenessPassed) endRun({ type: "fail" });
+        abortRef.current = null;
+        locationRef.current = null;
+        return;
+      }
+      if (isBreakStartType(action.type)) {
+        endOrFail({ type: "punchMessage", message: BREAK_NOT_AVAILABLE_MESSAGE });
+        return;
+      }
+      const coords = await locationRef.current;
+      if (controller.signal.aborted) return;
+      if (!coords) {
+        endOrFail({ type: "punchUnavailable", message: LOCATION_UNAVAILABLE_MESSAGE });
+        return;
+      }
+      log("ponche: enviando", action.type);
+      setPunchSending(true);
+      const result = await punchTablet(
+        {
+          type: action.type,
+          schoolUserId: identity.schoolUser.id,
+          sessionId,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          schedule: input.schedule,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      log("ponche:", result.ok ? result.event.status : `${result.kind} ${result.message}`);
+      if (livenessPassed) finishPunch(result, now);
+      else endRun({ type: "fail" });
+    },
+    [todayHoliday, endRun, finishPunch],
+  );
+
   const handleLiveOutcome = useCallback(
     (outcome: LiveCaptureOutcome) => {
       const controller = abortRef.current;
       if (!controller) return;
       // El detector ya se desmontó: Amplify suelta la cámara (unbindAll).
       markCameraBusy(CAMERA_RELEASE_MS);
+      clearHandoff();
       setPreviewFailed(false);
-      if (outcome === "complete") {
+      if (typeof outcome === "object") {
         setAnalysisComplete(true);
-        void runRecognition(controller);
+        log("detector: análisis completo");
+        void runLiveRecognition(controller, outcome.sessionId);
         return;
       }
+      log("detector:", outcome);
       abortPending();
       dispatch({ type: outcome });
     },
-    [abortPending, runRecognition, markCameraBusy],
+    [abortPending, runLiveRecognition, markCameraBusy, clearHandoff],
   );
 
   const {
@@ -252,11 +395,14 @@ export default function TabletPunchView() {
     stop: stopLiveCapture,
   } = useTabletLiveCapture(handleLiveOutcome);
 
+  // También al desmontar la pantalla: borra el cuadro si quedaba alguno.
   const stopPending = useCallback(() => {
     abortPending();
     stopLiveCapture();
     markCameraBusy(CAMERA_RELEASE_MS);
-  }, [abortPending, stopLiveCapture, markCameraBusy]);
+    clearHandoff();
+    setCapturedImage(null);
+  }, [abortPending, stopLiveCapture, markCameraBusy, clearHandoff]);
 
   useEffect(() => stopPending, [stopPending]);
 
@@ -280,20 +426,48 @@ export default function TabletPunchView() {
       }
       return;
     }
-    // 2.º toque: se desmonta la vista previa antes de pedir la cámara para Amplify.
-    closePreview();
+    // 2.º toque desde la vista previa: sigue viva mientras se crea la sesión.
+    // Sin vista previa (sin permiso, producción) se arranca como siempre.
+    const fromPreview = LIVE_FACE_CAPTURE_ENABLED && effectiveIdleView === "preview";
+    if (!fromPreview) closePreview();
     setAnalysisComplete(false);
+    setCapturedImage(null);
     const controller = new AbortController();
     abortRef.current = controller;
     dispatch({ type: "start" });
     if (LIVE_FACE_CAPTURE_ENABLED) {
-      const started = await startLiveCapture(
-        getCameraWaitMs(Date.now(), cameraBusyUntilRef.current),
+      const waitForCamera = () => wait(getCameraWaitMs(Date.now(), cameraBusyUntilRef.current));
+      // Sesión lista: cuadro congelado, desmontar la vista previa, esperar su
+      // liberación. Después el hook pasa credenciales y monta el detector.
+      const handoffFromPreview = async () => {
+        const frameUri = await takeFrame(cameraRef.current);
+        if (controller.signal.aborted) {
+          deleteFrame(frameUri);
+          return;
+        }
+        frameUriRef.current = frameUri;
+        setHandoff({ stage: "frozen", frameUri });
+        closePreview();
+        await waitForCamera();
+      };
+      if (fromPreview) setHandoff({ stage: "session", frameUri: null });
+      const locationStart = Date.now();
+      locationRef.current = getBestEffortCoordinates(expoLocationApi, LOCATION_TIMEOUT_MS).then(
+        (coords) => {
+          log("ubicación:", coords ? "ok" : "no disponible", `${Date.now() - locationStart} ms`);
+          if (coords || !DEV_COORDINATES) return coords;
+          log("ubicación: respaldo DEV");
+          return DEV_COORDINATES;
+        },
       );
-      // Fallo de red/sesión: vuelve a la espera sin gastar intento.
+      log("sesión: creando");
+      const started = await startLiveCapture(fromPreview ? handoffFromPreview : waitForCamera);
+      log("sesión:", started);
+      // Fallo de red/sesión: vuelve a la espera sin gastar intento. Si falló
+      // al crear la sesión, la vista previa sigue viva.
       if (started === "unavailable" && !controller.signal.aborted) {
-        abortRef.current = null;
-        dispatch({ type: "unavailable" });
+        clearHandoff();
+        endRun({ type: "unavailable" });
       }
       return;
     }
@@ -304,9 +478,11 @@ export default function TabletPunchView() {
     cameraAccess,
     openPreview,
     closePreview,
+    clearHandoff,
     requestCameraPermission,
     startLiveCapture,
     runRecognition,
+    endRun,
   ]);
 
   const handlePickReason = useCallback(
@@ -319,10 +495,33 @@ export default function TabletPunchView() {
     [flow.state, submitPunch],
   );
 
+  // Cancelar también apaga la vista previa si seguía viva creando la sesión.
   const handleCancel = useCallback(() => {
+    log("cancelado");
     stopPending();
+    closePreview();
     dispatch({ type: "cancel" });
-  }, [stopPending]);
+  }, [stopPending, closePreview]);
+
+  useEffect(() => {
+    if (flow.state !== "reason") return;
+    const timer = setTimeout(() => {
+      if (!abortRef.current) handleCancel();
+    }, REASON_TIMEOUT_SECONDS * 1000);
+    return () => clearTimeout(timer);
+  }, [flow.state, handleCancel]);
+
+  const attemptsResetPending = hasFailedAttempt(flow);
+  useEffect(() => {
+    if (!attemptsResetPending) return;
+    const timer = setTimeout(() => {
+      log("intentos reiniciados por inactividad");
+      dispatch({ type: "attemptsExpired" });
+    }, ATTEMPTS_RESET_SECONDS * 1000);
+    return () => clearTimeout(timer);
+  }, [attemptsResetPending, activityKey]);
+
+  const markActivity = useCallback(() => setActivityKey((key) => key + 1), []);
 
   const handleReset = useCallback(() => {
     stopPending();
@@ -336,11 +535,11 @@ export default function TabletPunchView() {
   useEffect(() => {
     if (!cancelOnBack) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      handleCancel();
+      if (!punchSending) handleCancel();
       return true;
     });
     return () => subscription.remove();
-  }, [cancelOnBack, handleCancel]);
+  }, [cancelOnBack, punchSending, handleCancel]);
 
   if (layout !== "landscape") {
     const unsupported = layout === "unsupported";
@@ -363,10 +562,12 @@ export default function TabletPunchView() {
   // las filas según la fase y el Cancelar dentro de la tarjeta.
   const liveCapturing = LIVE_FACE_CAPTURE_ENABLED && flow.state === "recognizing";
   const capturePhase = getCapturePhase({ analysisComplete, identified: session != null });
+  const handoffStage = getHandoffStage(handoff?.stage ?? null, liveDetector != null);
 
   return (
     <Pressable
       style={[styles.screen, styles.row]}
+      onTouchStart={attemptsResetPending ? markActivity : undefined}
       onPress={handleReset}
       disabled={!canReturn}
       accessible={canReturn}
@@ -386,6 +587,7 @@ export default function TabletPunchView() {
         cameraPreview={
           previewVisible ? (
             <TabletCameraPreview
+              cameraRef={cameraRef}
               onReady={handlePreviewReady}
               onMountError={handlePreviewError}
               styles={styles}
@@ -394,8 +596,19 @@ export default function TabletPunchView() {
         }
         idleBand={getIdleBand(effectiveIdleView, cameraAccess)}
         cancelInCard={liveCapturing}
-        // Hoy el backend no devuelve la captura: siempre silueta.
-        capturedImageUri={undefined}
+        frozenFrame={
+          // En "session" se ve la vista previa viva; si se cayó, el spinner.
+          handoff && (handoffStage !== "session" || !previewVisible) ? (
+            <TabletFrozenFrame
+              uri={handoff.frameUri}
+              fading={handoffStage === "detector"}
+              onFaded={clearHandoff}
+              styles={styles}
+            />
+          ) : undefined
+        }
+        preparingCamera={isPreparingCamera(handoffStage)}
+        capturedImageUri={capturedImage ?? undefined}
         styles={styles}
       />
       <View style={styles.panel}>
@@ -404,7 +617,11 @@ export default function TabletPunchView() {
           flow={flow}
           session={session}
           onHistoryScroll={restartCountdown}
-          capture={liveCapturing ? { phase: capturePhase, onCancel: handleCancel } : undefined}
+          capture={
+            liveCapturing
+              ? { phase: capturePhase, onCancel: punchSending ? undefined : handleCancel }
+              : undefined
+          }
           styles={styles}
         />
       </View>

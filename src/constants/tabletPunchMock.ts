@@ -1,13 +1,15 @@
 import type { MenuTree } from "../../utils/resolveRoute";
+import type {
+  PunchTabletResult,
+  TabletIdentifyResponse,
+  TabletPunchRequest,
+} from "../utils/tabletPunchApi";
 import {
   MOCK_SCHOOL_USER,
   MOCK_USER_SCHEDULES,
   TABLET_MOCK_SCENARIOS,
-  type TabletIdentifyResponse,
   type TabletLivenessSession,
   type TabletMockScenarioId,
-  type TabletPunchRequest,
-  type TabletPunchResponse,
 } from "./tabletPunchMockData";
 
 export * from "./tabletPunchMockData";
@@ -71,9 +73,18 @@ export function mockIdentifyByFace(
 export function mockCreateTabletPunch(
   request: TabletPunchRequest,
   signal: AbortSignal,
-): Promise<TabletPunchResponse> {
+): Promise<PunchTabletResult> {
   return mockDelay(
-    { success: true, data: { status: TABLET_MOCK_SCENARIOS[MOCK_SCENARIO].status } },
+    {
+      ok: true,
+      event: {
+        id: 0,
+        type: request.type,
+        status: TABLET_MOCK_SCENARIOS[MOCK_SCENARIO].status,
+        createdDate: new Date().toISOString(),
+        schoolUserId: request.schoolUserId,
+      },
+    },
     MOCK_NETWORK_DELAY_MS,
     signal,
   );

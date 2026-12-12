@@ -1,42 +1,11 @@
 import type { UserSchedule } from "../../types/typeStore/SchoolStoreType";
 import { RD_UTC_OFFSET, WEEK_DAYS, type PunchEvent, type Tag } from "../utils/punchRules";
+import type { TabletSchoolUser } from "../utils/tabletPunchApi";
 
 export interface TabletLivenessSession {
   sessionId: string;
   region: string;
   credentials: Record<string, string>;
-}
-
-export interface TabletSchoolUser {
-  id: number;
-  code: string | null;
-  user: { id: number; fullName: string };
-  role: { id: number; name: string };
-  photourl: string | null;
-  isActive: boolean;
-}
-
-export interface TabletIdentifyResponse {
-  schoolUser: TabletSchoolUser;
-  userSchedules: UserSchedule[];
-  punchesToday: PunchEvent[];
-}
-
-export interface TabletPunchRequest {
-  type: string;
-  status: string;
-  schoolUserId: number;
-  sessionId: string;
-  latitude: number;
-  longitude: number;
-  schedule: unknown;
-  tagId?: number;
-}
-
-export interface TabletPunchResponse {
-  success: boolean;
-  message?: string;
-  data: { status: string };
 }
 
 export const MOCK_SCHOOL_USER: TabletSchoolUser = {

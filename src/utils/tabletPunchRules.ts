@@ -7,11 +7,7 @@ import {
   WARNING_ACCENT,
   WARNING_TINT_BACKGROUND,
 } from "../constants/colors";
-import type {
-  TabletIdentifyResponse,
-  TabletPunchResponse,
-  TabletSchoolUser,
-} from "../constants/tabletPunchMockData";
+import type { TabletIdentifyResponse, TabletSchoolUser } from "./tabletPunchApi";
 import { ADMIN_PUNCH_TYPE_MAP } from "./adminPunchRules";
 import {
   getNextPunchKind,
@@ -52,6 +48,7 @@ export interface TabletPunchFlow {
    * servicio). Solo se marca en idle; el siguiente start/cancel/fail la limpia.
    */
   unavailable?: true;
+  message?: string;
 }
 
 export const MAX_FACE_ATTEMPTS = 2;
@@ -61,6 +58,12 @@ export const BLOCKED_MESSAGE =
 export const NO_ACTION_MESSAGE = "No hay acciones disponibles en este momento según tu horario.";
 export const UNAVAILABLE_MESSAGE =
   "No se pudo iniciar la verificación. Revisa la conexión e inténtalo de nuevo.";
+
+export const BREAK_NOT_AVAILABLE_MESSAGE = "El Break todavía no está disponible en la tableta.";
+export const LOCATION_UNAVAILABLE_MESSAGE =
+  "No se pudo obtener la ubicación de la tableta. Inténtalo de nuevo.";
+export const REASON_TIMEOUT_SECONDS = 60;
+export const ATTEMPTS_RESET_SECONDS = 60;
 
 export const INITIAL_TABLET_PUNCH_FLOW: TabletPunchFlow = { state: "idle", attempts: 0 };
 
@@ -184,12 +187,44 @@ export function getCameraAccess(input: {
   return permission.canAskAgain ? "askable" : "unavailable";
 }
 
+/**
+ * Paso de la vista previa al detector tras el 2.º toque (solo __DEV__):
+ * - "session": la vista previa sigue viva mientras se crea la sesión.
+ * - "frozen": se tomó un cuadro (o falló) y se desmontó la vista previa;
+ *   se espera la liberación de la cámara y se pasan las credenciales.
+ * - "detector": el detector ya está montado encima y el cuadro se desvanece.
+ */
+export type CameraHandoffStage = "session" | "frozen" | "detector";
+
+export const PREPARING_CAMERA_MESSAGE = "Preparando cámara…";
+/** Desvanecido del cuadro congelado una vez montado el detector. */
+export const FRAME_FADE_MS = 300;
+/** Si takePictureAsync no responde en este tiempo, se sigue sin cuadro. */
+export const FRAME_CAPTURE_TIMEOUT_MS = 1500;
+
 export function isCameraPreviewVisible(
   flow: TabletPunchFlow,
   view: TabletIdleView,
   access: TabletCameraAccess,
+  handoff: CameraHandoffStage | null = null,
 ): boolean {
-  return flow.state === "idle" && view === "preview" && access === "granted";
+  if (view !== "preview" || access !== "granted") return false;
+  if (flow.state === "idle") return true;
+  return flow.state === "recognizing" && handoff === "session";
+}
+
+/** Etapa visible: en cuanto el detector se monta, el cuadro pasa a desvanecerse. */
+export function getHandoffStage(
+  stage: Exclude<CameraHandoffStage, "detector"> | null,
+  detectorMounted: boolean,
+): CameraHandoffStage | null {
+  if (stage === null) return null;
+  return detectorMounted ? "detector" : stage;
+}
+
+/** La banda "Preparando cámara…" se ve hasta que el detector está montado. */
+export function isPreparingCamera(stage: CameraHandoffStage | null): boolean {
+  return stage === "session" || stage === "frozen";
 }
 
 /** Ms que la cámara queda reservada al desmontar la vista previa. */
@@ -357,8 +392,23 @@ export function resolveTabletAction(
     kind,
     type,
     label: PUNCH_TYPE_LABELS[type] ?? type,
-    requiresReason: type === ADMIN_PUNCH_TYPE_MAP.Break.inicio && input.hasBreakTags,
+    requiresReason: isBreakStartType(type) && input.hasBreakTags,
   };
+}
+
+export function parseDevCoordinates(
+  raw: string | undefined,
+): { latitude: number; longitude: number } | null {
+  const parts = (raw ?? "").split(",").map((part) => part.trim());
+  if (parts.length !== 2 || parts.some((part) => part === "")) return null;
+  const [latitude, longitude] = parts.map(Number);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+  return { latitude, longitude };
+}
+
+export function isBreakStartType(type: string): boolean {
+  return type === ADMIN_PUNCH_TYPE_MAP.Break.inicio;
 }
 
 export interface TabletPunchResult {
@@ -393,7 +443,15 @@ export type TabletPunchEvent =
   | { type: "identified"; identity: TabletIdentifyResponse; action: TabletAction | null }
   | { type: "punched"; result: TabletPunchResult; reason?: Tag }
   | { type: "punchFailed" }
+  | { type: "punchMessage"; message: string }
+  | { type: "punchUnavailable"; message: string }
+  | { type: "attemptsExpired" }
   | { type: "reset" };
+
+function isAwaitingPunch({ flow, session }: TabletPunchMachine): boolean {
+  if (!session?.action || session.result) return false;
+  return flow.state === "recognizing" || flow.state === "reason";
+}
 
 function nextStateAfterIdentify(action: TabletAction | null): TabletPunchState {
   if (!action) return "noAction";
@@ -449,16 +507,22 @@ export function reduceTabletPunch(
       return machine;
     }
     case "punchFailed":
-      if (!session?.action || session.result) return machine;
-      if (flow.state !== "recognizing" && flow.state !== "reason") return machine;
+      if (!isAwaitingPunch(machine)) return machine;
       return { flow: failAttempt(flow), session: null };
+    case "punchMessage":
+      if (!isAwaitingPunch(machine)) return machine;
+      return { flow: { state: "idle", attempts: flow.attempts, message: event.message }, session: null };
+    case "punchUnavailable":
+      if (!isAwaitingPunch(machine)) return machine;
+      return {
+        flow: { state: "idle", attempts: flow.attempts, unavailable: true, message: event.message },
+        session: null,
+      };
+    case "attemptsExpired":
+      return hasFailedAttempt(flow) ? INITIAL_TABLET_PUNCH_MACHINE : machine;
     case "reset":
       return canReturnToIdle(flow) ? INITIAL_TABLET_PUNCH_MACHINE : machine;
   }
-}
-
-export function isTabletPunchRejected(response: TabletPunchResponse): boolean {
-  return !response.success || response.data.status === "Error de Imagen";
 }
 
 export function getInitials(fullName: string): string {

@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import React from "react";
 import {
+  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
@@ -15,6 +16,7 @@ import { useResponsive } from "@/constants/responsive";
 import type { Tag } from "../../utils/punchRules";
 import {
   hasFailedAttempt,
+  PREPARING_CAMERA_MESSAGE,
   type TabletIdleBand,
   type TabletPunchFlow,
   type TabletPunchSession,
@@ -52,9 +54,13 @@ interface Props {
    */
   cancelInCard?: boolean;
   /**
-   * Foto de la captura para mostrar dentro del óvalo mientras se identifica,
-   * cuando el backend la mande. Hoy siempre undefined (se ve la silueta).
+   * Paso de la vista previa al detector (solo __DEV__). `frozenFrame` es la
+   * capa con el cuadro congelado (o el spinner); va debajo del detector y se
+   * desvanece al montarlo. Con `preparingCamera` la banda dice
+   * "Preparando cámara…" en lugar de mostrar la silueta.
    */
+  frozenFrame?: React.ReactNode;
+  preparingCamera?: boolean;
   capturedImageUri?: string;
   styles: TabletPunchStyles;
 }
@@ -72,6 +78,8 @@ export default function TabletCameraPane({
   cameraPreview,
   idleBand,
   cancelInCard = false,
+  frozenFrame,
+  preparingCamera = false,
   capturedImageUri,
   styles,
 }: Props) {
@@ -128,14 +136,16 @@ export default function TabletCameraPane({
         </View>
       )}
 
+      {/* El cuadro congelado va debajo: el detector se monta encima. */}
+      {frozenFrame}
       {live ? (
         liveDetector
-      ) : isIdle && cameraPreview != null ? (
+      ) : cameraPreview != null ? (
         cameraPreview
-      ) : state === "reason" && session ? (
+      ) : frozenFrame != null ? null : state === "reason" && session ? (
         <TabletReasonPicker person={session.person} tags={tags} onPick={onPickReason} styles={styles} />
       ) : recognized && session ? (
-        <TabletPersonCard person={session.person} styles={styles} />
+        <TabletPersonCard person={session.person} captureUri={capturedImageUri} styles={styles} />
       ) : (
         <View style={[styles.oval, ovalStyle]}>
           {state === "recognizing" && capturedImageUri ? (
@@ -158,6 +168,12 @@ export default function TabletCameraPane({
         <View style={[styles.band, styles.bandIdle]}>
           <Ionicons name="hand-left-outline" size={scale(34)} color={HEADER_TEXT} />
           {bandText(idleBand.title, idleBand.subtitle, styles.bandSubtitleIdle)}
+        </View>
+      )}
+      {preparingCamera && (
+        <View style={styles.band}>
+          <ActivityIndicator color={HEADER_TEXT} style={styles.bandSpinner} />
+          <Text style={styles.bandLine}>{PREPARING_CAMERA_MESSAGE}</Text>
         </View>
       )}
       {state === "recognizing" && !live && !cancelInCard && (

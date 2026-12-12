@@ -63,7 +63,7 @@ const ACTION_CHIPS = ["Inicio / Fin Jornada", "Inicio / Fin Almuerzo", "Inicio /
  */
 export interface TabletCaptureCard {
   phase: TabletCapturePhase;
-  onCancel: () => void;
+  onCancel?: () => void;
 }
 
 interface Props {
@@ -247,7 +247,16 @@ function IdleBody({ flow, styles }: { flow: TabletPunchFlow; styles: TabletPunch
           </View>
         ))}
       </View>
-      {isVerificationUnavailable(flow) ? (
+      {flow.message ? (
+        <View style={styles.notice}>
+          <Ionicons
+            name={flow.unavailable ? "cloud-offline-outline" : "information-circle-outline"}
+            size={scale(24)}
+            color={ERROR_COLOR}
+          />
+          <Text style={styles.noticeText}>{flow.message}</Text>
+        </View>
+      ) : isVerificationUnavailable(flow) ? (
         <View style={styles.notice}>
           <Ionicons name="cloud-offline-outline" size={scale(24)} color={ERROR_COLOR} />
           <Text style={styles.noticeText}>{UNAVAILABLE_MESSAGE}</Text>
@@ -287,7 +296,7 @@ function Steps({
           styles={styles}
         />
       ))}
-      {capture && (
+      {capture?.onCancel && (
         <TouchableOpacity
           style={styles.cardCancel}
           onPress={capture.onCancel}

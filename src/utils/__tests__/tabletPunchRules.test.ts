@@ -10,13 +10,15 @@ import {
   MOCK_USER_SCHEDULES,
   MOCK_USER_SETTINGS,
   TABLET_MOCK_SCENARIOS,
-  type TabletIdentifyResponse,
   type TabletMockScenarioId,
 } from "../../constants/tabletPunchMockData";
+import type { TabletIdentifyResponse } from "../tabletPunchApi";
 import { getVisiblePunchCategories } from "../punchActionRules";
 import {
+  ATTEMPTS_RESET_SECONDS,
   AUTO_RETURN_SECONDS,
   BLOCKED_MESSAGE,
+  BREAK_NOT_AVAILABLE_MESSAGE,
   buildTabletPunchInput,
   CAMERA_RELEASE_MS,
   CAMERA_RELEASE_NOT_READY_MS,
@@ -28,8 +30,11 @@ import {
   formatRDClock,
   formatRDLongDate,
   formatRDMarkedDay,
+  FRAME_CAPTURE_TIMEOUT_MS,
+  FRAME_FADE_MS,
   formatRemainingAttempts,
   getAttemptNumber,
+  getHandoffStage,
   getCapturePhase,
   getCaptureSteps,
   getCameraAccess,
@@ -49,12 +54,17 @@ import {
   IDLE_BAND_SUBTITLE,
   INITIAL_TABLET_PUNCH_FLOW,
   isCameraPreviewVisible,
+  isPreparingCamera,
   INITIAL_TABLET_PUNCH_MACHINE,
+  isBreakStartType,
   isVerificationUnavailable,
+  LOCATION_UNAVAILABLE_MESSAGE,
+  parseDevCoordinates,
   MAX_FACE_ATTEMPTS,
   NO_ACTION_MESSAGE,
-  isTabletPunchRejected,
+  PREPARING_CAMERA_MESSAGE,
   PREVIEW_IDLE_SECONDS,
+  REASON_TIMEOUT_SECONDS,
   reduceTabletPunch,
   resolveIdleTap,
   resolveTabletAction,
@@ -471,6 +481,165 @@ describe("verificación no disponible (no gasta intento)", () => {
   });
 });
 
+describe("punchMessage / punchUnavailable (no gastan intento)", () => {
+  const identifiedAfterFail = () =>
+    run(
+      { type: "start" },
+      { type: "fail" },
+      { type: "start" },
+      { type: "identified", identity: IDENTITY, action: ACTION },
+    );
+
+  it("punchMessage tras identificar → idle con el mensaje y los mismos intentos", () => {
+    const machine = reduceTabletPunch(identifiedAfterFail(), {
+      type: "punchMessage",
+      message: "La tableta está fuera del área permitida. Comunícate con el administrador.",
+    });
+    expect(machine).toEqual({
+      flow: { state: "idle", attempts: 1, message: "La tableta está fuera del área permitida. Comunícate con el administrador." },
+      session: null,
+    });
+    expect(isVerificationUnavailable(machine.flow)).toBe(false);
+  });
+
+  it("punchUnavailable tras identificar → idle no disponible con el mensaje", () => {
+    const machine = reduceTabletPunch(identifiedAfterFail(), {
+      type: "punchUnavailable",
+      message: LOCATION_UNAVAILABLE_MESSAGE,
+    });
+    expect(machine).toEqual({
+      flow: { state: "idle", attempts: 1, unavailable: true, message: LOCATION_UNAVAILABLE_MESSAGE },
+      session: null,
+    });
+    expect(isVerificationUnavailable(machine.flow)).toBe(true);
+  });
+
+  it("válidos en reason (Inicio Break) y nunca bloquean", () => {
+    const reason = run(
+      { type: "start" },
+      { type: "fail" },
+      { type: "start" },
+      { type: "identified", identity: IDENTITY, action: REASON_ACTION },
+    );
+    const machine = reduceTabletPunch(reason, {
+      type: "punchMessage",
+      message: BREAK_NOT_AVAILABLE_MESSAGE,
+    });
+    expect(machine.flow).toEqual({ state: "idle", attempts: 1, message: BREAK_NOT_AVAILABLE_MESSAGE });
+    expect(canStartRecognition(machine.flow)).toBe(true);
+  });
+
+  it("el mensaje se limpia al volver a empezar", () => {
+    const machine = reduceTabletPunch(identifiedAfterFail(), { type: "punchMessage", message: "x" });
+    expect(reduceTabletPunch(machine, { type: "start" }).flow).toEqual(recognizingLast);
+  });
+
+  it.each(["punchMessage", "punchUnavailable"] as const)("%s fuera de lugar no cambia nada", (type) => {
+    const event = { type, message: "x" };
+    expect(run(event)).toBe(INITIAL_TABLET_PUNCH_MACHINE);
+    const recognizingOnly = run({ type: "start" });
+    expect(reduceTabletPunch(recognizingOnly, event)).toBe(recognizingOnly);
+    const noAction = run({ type: "start" }, { type: "identified", identity: IDENTITY, action: null });
+    expect(reduceTabletPunch(noAction, event)).toBe(noAction);
+    const done = run(
+      { type: "start" },
+      { type: "identified", identity: IDENTITY, action: ACTION },
+      { type: "punched", result: RESULT },
+    );
+    expect(reduceTabletPunch(done, event)).toBe(done);
+  });
+
+  it("isBreakStartType solo para InicioBreak", () => {
+    expect(isBreakStartType("InicioBreak")).toBe(true);
+    expect(isBreakStartType("FinBreak")).toBe(false);
+    expect(isBreakStartType("InicioJornada")).toBe(false);
+  });
+
+  it("textos y límite del motivo", () => {
+    expect(BREAK_NOT_AVAILABLE_MESSAGE).toBe("El Break todavía no está disponible en la tableta.");
+    expect(LOCATION_UNAVAILABLE_MESSAGE).toBe(
+      "No se pudo obtener la ubicación de la tableta. Inténtalo de nuevo.",
+    );
+    expect(REASON_TIMEOUT_SECONDS).toBe(60);
+  });
+});
+
+describe("attemptsExpired (reinicio de intentos por inactividad)", () => {
+  it("la constante es 60 s", () => {
+    expect(ATTEMPTS_RESET_SECONDS).toBe(60);
+  });
+
+  it("idle con intentos > 0 → intentos 0 y sin aviso", () => {
+    const failed = run({ type: "start" }, { type: "fail" });
+    expect(hasFailedAttempt(failed.flow)).toBe(true);
+    const machine = reduceTabletPunch(failed, { type: "attemptsExpired" });
+    expect(machine).toEqual(INITIAL_TABLET_PUNCH_MACHINE);
+    expect(hasFailedAttempt(machine.flow)).toBe(false);
+  });
+
+  it("también limpia el mensaje o el aviso de no disponible que acompañe a los intentos", () => {
+    const unavailable = run({ type: "start" }, { type: "fail" }, { type: "start" }, { type: "unavailable" });
+    expect(reduceTabletPunch(unavailable, { type: "attemptsExpired" })).toEqual(
+      INITIAL_TABLET_PUNCH_MACHINE,
+    );
+  });
+
+  it("idle sin intentos, recognizing, reason, blocked y registered no cambian", () => {
+    const idleUnavailable = run({ type: "start" }, { type: "unavailable" });
+    const recognizingFailed = run({ type: "start" }, { type: "fail" }, { type: "start" });
+    const reason = run(
+      { type: "start" },
+      { type: "fail" },
+      { type: "start" },
+      { type: "identified", identity: IDENTITY, action: REASON_ACTION },
+    );
+    const blockedMachine = run({ type: "start" }, { type: "fail" }, { type: "start" }, { type: "fail" });
+    const done = run(
+      { type: "start" },
+      { type: "identified", identity: IDENTITY, action: ACTION },
+      { type: "punched", result: RESULT },
+    );
+    for (const machine of [
+      INITIAL_TABLET_PUNCH_MACHINE,
+      idleUnavailable,
+      recognizingFailed,
+      reason,
+      blockedMachine,
+      done,
+    ]) {
+      expect(reduceTabletPunch(machine, { type: "attemptsExpired" })).toBe(machine);
+    }
+  });
+});
+
+describe("parseDevCoordinates", () => {
+  it.each([
+    ["18.4861,-69.9312", { latitude: 18.4861, longitude: -69.9312 }],
+    [" 18.4861 , -69.9312 ", { latitude: 18.4861, longitude: -69.9312 }],
+    ["-90,180", { latitude: -90, longitude: 180 }],
+    ["0,0", { latitude: 0, longitude: 0 }],
+  ])("%p → coordenadas", (raw, expected) => {
+    expect(parseDevCoordinates(raw)).toEqual(expected);
+  });
+
+  it.each([
+    undefined,
+    "",
+    "18.4861",
+    "18.4861,",
+    ",-69.9312",
+    "18.4861,-69.9312,5",
+    "abc,-69.9312",
+    "18.4861;-69.9312",
+    "90.1,0",
+    "0,-180.5",
+    "Infinity,0",
+    "NaN,0",
+  ])("%p → null", (raw) => {
+    expect(parseDevCoordinates(raw)).toBeNull();
+  });
+});
+
 describe("classifyLivenessError", () => {
   it("la X del detector cancela sin gastar intento", () => {
     expect(classifyLivenessError("UserCancelledException")).toBe("cancel");
@@ -527,12 +696,6 @@ describe("helpers de la vista", () => {
     expect(getStatusTint("Error de Imagen")).toBe(DANGER_TINT_BACKGROUND);
     expect(getStatusTint("Fuera de Horario")).toBe(WARNING_TINT_BACKGROUND);
     expect(getStatusTint("A Tiempo")).toBe(SUCCESS_TINT_BACKGROUND);
-  });
-
-  it("POST rechazado: success false o Error de Imagen", () => {
-    expect(isTabletPunchRejected({ success: false, data: { status: "A Tiempo" } })).toBe(true);
-    expect(isTabletPunchRejected({ success: true, data: { status: "Error de Imagen" } })).toBe(true);
-    expect(isTabletPunchRejected({ success: true, data: { status: "Tardanza" } })).toBe(false);
   });
 
   it("detalle: Tardanza con duración, Motivo en Inicio Break, nada en el resto", () => {
@@ -742,5 +905,43 @@ describe("filas de la tarjeta Verificando…", () => {
     for (const phase of ["light", "identify", "action"] as const) {
       expect(getCaptureSteps(phase).filter((step) => step.status === "active")).toHaveLength(1);
     }
+  });
+});
+
+describe("paso de vista previa a detector", () => {
+  it("constantes", () => {
+    expect(PREPARING_CAMERA_MESSAGE).toBe("Preparando cámara…");
+    expect(FRAME_FADE_MS).toBe(300);
+    expect(FRAME_CAPTURE_TIMEOUT_MS).toBe(1500);
+  });
+
+  it("la vista previa sigue viva en recognizing solo mientras se crea la sesión", () => {
+    expect(isCameraPreviewVisible(recognizing, "preview", "granted", "session")).toBe(true);
+    expect(isCameraPreviewVisible(recognizing, "preview", "granted", "frozen")).toBe(false);
+    expect(isCameraPreviewVisible(recognizing, "preview", "granted", "detector")).toBe(false);
+    expect(isCameraPreviewVisible(recognizing, "preview", "granted", null)).toBe(false);
+    expect(isCameraPreviewVisible(recognizing, "rest", "granted", "session")).toBe(false);
+    expect(isCameraPreviewVisible(recognizing, "preview", "unavailable", "session")).toBe(false);
+  });
+
+  it("si la sesión falla (vuelve a idle) la vista previa sigue viva", () => {
+    const failed = run({ type: "start" }, { type: "unavailable" });
+    expect(isCameraPreviewVisible(failed.flow, "preview", "granted", null)).toBe(true);
+    expect(failed.flow.attempts).toBe(0);
+  });
+
+  it("etapa visible según el detector", () => {
+    expect(getHandoffStage(null, false)).toBeNull();
+    expect(getHandoffStage(null, true)).toBeNull();
+    expect(getHandoffStage("session", false)).toBe("session");
+    expect(getHandoffStage("frozen", false)).toBe("frozen");
+    expect(getHandoffStage("frozen", true)).toBe("detector");
+  });
+
+  it("banda Preparando cámara… hasta montar el detector", () => {
+    expect(isPreparingCamera("session")).toBe(true);
+    expect(isPreparingCamera("frozen")).toBe(true);
+    expect(isPreparingCamera("detector")).toBe(false);
+    expect(isPreparingCamera(null)).toBe(false);
   });
 });

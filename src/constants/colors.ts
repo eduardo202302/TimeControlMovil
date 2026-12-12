@@ -211,3 +211,6 @@ export const ADD_FILE_BORDER = "#93C5FD";
 
 /** Pista del Switch apagado (encendido = PRIMARY_COLOR). */
 export const SWITCH_TRACK_OFF = "#E5E7EB";
+
+/** Capa oscura suave sobre el cuadro congelado de tabletpunch (HEADER_NAVY al 35 %). */
+export const FROZEN_FRAME_DIM = "rgba(20, 33, 87, 0.35)";
