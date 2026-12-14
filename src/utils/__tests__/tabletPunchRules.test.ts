@@ -36,6 +36,7 @@ import {
   FRAME_CAPTURE_TIMEOUT_MS,
   FRAME_FADE_MS,
   formatRemainingAttempts,
+  formatTabletHolidayNotice,
   getAttemptNumber,
   getHandoffStage,
   getCapturePhase,
@@ -50,6 +51,7 @@ import {
   getInitials,
   getSessionCompanySettings,
   getStatusTint,
+  getTabletNoActionMessage,
   getTabletOpenDay,
   getTabletHistory,
   getTabletPunchDetail,
@@ -339,6 +341,53 @@ describe("resolveTabletAction (escenarios del mock)", () => {
     });
   });
 
+  it("feriado sin FH: sin acción con el texto del feriado", () => {
+    const base = scenarioInput("inicio-jornada");
+    const holiday = { id: 1, name: "Inmaculada Concepción", holidayDate: "2026-12-09", working: false };
+    const input = { ...base, holiday };
+    expect(resolveTabletAction({ ...input, hasBreakTags: true })).toBeNull();
+    expect(getTabletNoActionMessage(input)).toBe(
+      "Hoy es día no laborable (Inmaculada Concepción). No hay acciones disponibles.",
+    );
+    expect(getTabletNoActionMessage({ ...input, holiday: { ...holiday, name: "  " } })).toBe(
+      "Hoy es día no laborable. No hay acciones disponibles.",
+    );
+  });
+
+  it("sin acción por otra causa: texto actual", () => {
+    expect(getTabletNoActionMessage(scenarioInput("sin-accion"))).toBe(NO_ACTION_MESSAGE);
+    const base = scenarioInput("sin-accion");
+    // Feriado laborable, de otro día o con la jornada activa: no es la causa.
+    const holiday = { id: 1, name: "Feriado", holidayDate: "2026-12-09", working: false };
+    expect(getTabletNoActionMessage({ ...base, holiday: { ...holiday, working: true } })).toBe(NO_ACTION_MESSAGE);
+    expect(getTabletNoActionMessage({ ...base, holiday: { ...holiday, holidayDate: "2026-12-08" } })).toBe(
+      NO_ACTION_MESSAGE,
+    );
+    const active = scenarioInput("inicio-break");
+    expect(getTabletNoActionMessage({ ...active, holiday })).toBe(NO_ACTION_MESSAGE);
+  });
+
+  it("feriado con permiso FH utilizable: no es la causa", () => {
+    const base = scenarioInput("inicio-jornada");
+    const permissions = [
+      {
+        id: 31,
+        schoolId: 1,
+        schoolUserId: MOCK_SCHOOL_USER.id,
+        permissionDate: "2026-12-09",
+        fromTime: "08:00:00",
+        toTime: "10:00:00",
+        stateTagId: 1,
+        typeTagId: 2,
+        actionTagId: 3,
+        stateTag: { id: 1, name: "Aprobado" },
+        actionTag: { id: 3, name: "Fuera de Horario" },
+      },
+    ];
+    const holiday = { id: 1, name: "Feriado", holidayDate: "2026-12-09", working: false };
+    expect(getTabletNoActionMessage({ ...base, permissions, holiday })).toBe(NO_ACTION_MESSAGE);
+  });
+
   it("sin settings del usuario no hay Almuerzo ni Break", () => {
     const input = buildTabletPunchInput({
       now: new Date(TABLET_MOCK_SCENARIOS["choque-almuerzo-break"].nowRD),
@@ -463,6 +512,18 @@ describe("reduceTabletPunch", () => {
       { type: "punched", result: RESULT },
     );
     expect(reduceTabletPunch(done, { type: "punchFailed" })).toBe(done);
+  });
+
+  it("sin acción con texto: va a flow.message; con acción se ignora; reset lo limpia", () => {
+    const msg = "Hoy es día no laborable (Navidad). No hay acciones disponibles.";
+    const noAction = run({ type: "start" }, { type: "identified", identity: IDENTITY, action: null, noActionMessage: msg });
+    expect(noAction.flow).toEqual({ state: "noAction", attempts: 0, message: msg });
+    expect(reduceTabletPunch(noAction, { type: "reset" })).toBe(INITIAL_TABLET_PUNCH_MACHINE);
+    const withAction = run(
+      { type: "start" },
+      { type: "identified", identity: IDENTITY, action: ACTION, noActionMessage: msg },
+    );
+    expect(withAction.flow.message).toBeUndefined();
   });
 
   it("acción con motivo → reason → registered al elegir", () => {
@@ -1315,5 +1376,26 @@ describe("enfriamiento del Break (misma regla que punchinout)", () => {
     ["11:03:20", true],
   ])("%s → %s", (time, visible) => {
     expect(isBreakVisible(punches, rd(time), null, cfg)).toBe(visible);
+  });
+});
+
+describe("formatTabletHolidayNotice", () => {
+  const NOW = new Date("2026-12-25T10:00:00-04:00");
+  const HOLIDAY = { id: 1, name: "Navidad", holidayDate: "2026-12-25", working: false };
+
+  it("feriado no laborable de hoy: con y sin motivo", () => {
+    expect(formatTabletHolidayNotice(HOLIDAY, NOW)).toBe("Hoy es día no laborable: Navidad.");
+    expect(formatTabletHolidayNotice({ ...HOLIDAY, name: " Navidad " }, NOW)).toBe(
+      "Hoy es día no laborable: Navidad.",
+    );
+    expect(formatTabletHolidayNotice({ ...HOLIDAY, name: "" }, NOW)).toBe("Hoy es día no laborable.");
+  });
+
+  it("sin feriado, laborable o al cambiar de día (RD): null", () => {
+    expect(formatTabletHolidayNotice(null, NOW)).toBeNull();
+    expect(formatTabletHolidayNotice({ ...HOLIDAY, working: true }, NOW)).toBeNull();
+    // 25-dic 23:59 RD sigue; 26-dic 00:00 RD ya no.
+    expect(formatTabletHolidayNotice(HOLIDAY, new Date("2026-12-26T03:59:00Z"))).not.toBeNull();
+    expect(formatTabletHolidayNotice(HOLIDAY, new Date("2026-12-26T04:00:00Z"))).toBeNull();
   });
 });

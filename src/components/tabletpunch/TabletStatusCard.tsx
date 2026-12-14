@@ -20,9 +20,11 @@ import {
   SECTION_ICON_COLOR,
   SUCCESS_COLOR,
   TEXT_PLACEHOLDER,
+  WARNING_TEXT_STRONG,
   type SectionTone,
 } from "@/constants/colors";
 import { RADIUS_LG, useResponsive } from "@/constants/responsive";
+import type { TodayHoliday } from "../../../types/typeStore/SchoolStoreType";
 import { getStatusColor, type PunchCategory } from "../../utils/punchRules";
 import {
   BLOCKED_MESSAGE,
@@ -30,6 +32,7 @@ import {
   formatRDClock,
   formatRDMarkedDay,
   formatRemainingAttempts,
+  formatTabletHolidayNotice,
   getAttemptNumber,
   getCaptureSteps,
   getStatusTint,
@@ -45,6 +48,7 @@ import {
   type TabletPunchSession,
   UNAVAILABLE_MESSAGE,
 } from "../../utils/tabletPunchRules";
+import { useNowMs } from "../tasker/useNowMs";
 import TabletDayHistory from "./TabletDayHistory";
 import type { TabletPunchStyles } from "./tabletPunchStyles";
 
@@ -71,6 +75,8 @@ interface Props {
   session: TabletPunchSession | null;
   onHistoryScroll: () => void;
   capture?: TabletCaptureCard;
+  /** Feriado del día para el aviso de reposo (solo se ve si hoy es no laborable). */
+  holiday: TodayHoliday | null;
   styles: TabletPunchStyles;
 }
 
@@ -79,6 +85,7 @@ export default function TabletStatusCard({
   session,
   onHistoryScroll,
   capture,
+  holiday,
   styles,
 }: Props) {
   const { scale } = useResponsive();
@@ -97,7 +104,7 @@ export default function TabletStatusCard({
         <Head flow={flow} session={session} styles={styles} />
       </View>
       <View style={styles.infoBody}>
-        {state === "idle" && <IdleBody flow={flow} styles={styles} />}
+        {state === "idle" && <IdleBody flow={flow} holiday={holiday} styles={styles} />}
         {state === "recognizing" && <Steps capture={capture} styles={styles} />}
         {state === "reason" && history}
         {state === "registered" && session && (
@@ -108,7 +115,7 @@ export default function TabletStatusCard({
         )}
         {state === "noAction" && (
           <>
-            <Text style={styles.message}>{NO_ACTION_MESSAGE}</Text>
+            <Text style={styles.message}>{flow.message ?? NO_ACTION_MESSAGE}</Text>
             {history}
           </>
         )}
@@ -235,7 +242,38 @@ function Head({
   );
 }
 
-function IdleBody({ flow, styles }: { flow: TabletPunchFlow; styles: TabletPunchStyles }) {
+/**
+ * Aviso informativo de feriado (mismo estilo que Registrar Acceso). Reloj
+ * propio por minuto: al cambiar de día (RD) deja de salir sin esperar a
+ * otra recarga.
+ */
+function HolidayNotice({
+  holiday,
+  styles,
+}: {
+  holiday: TodayHoliday | null;
+  styles: TabletPunchStyles;
+}) {
+  const { scale } = useResponsive();
+  const text = formatTabletHolidayNotice(holiday, new Date(useNowMs(holiday != null, 60_000)));
+  if (!text) return null;
+  return (
+    <View style={styles.holidayNotice}>
+      <Ionicons name="calendar-outline" size={scale(22)} color={WARNING_TEXT_STRONG} />
+      <Text style={styles.holidayNoticeText}>{text}</Text>
+    </View>
+  );
+}
+
+function IdleBody({
+  flow,
+  holiday,
+  styles,
+}: {
+  flow: TabletPunchFlow;
+  holiday: TodayHoliday | null;
+  styles: TabletPunchStyles;
+}) {
   const { scale } = useResponsive();
   return (
     <>
@@ -247,6 +285,7 @@ function IdleBody({ flow, styles }: { flow: TabletPunchFlow; styles: TabletPunch
           </View>
         ))}
       </View>
+      <HolidayNotice holiday={holiday} styles={styles} />
       {flow.message ? (
         <View style={styles.notice}>
           <Ionicons

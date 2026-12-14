@@ -80,6 +80,7 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
           tabletLog("no disponible (sesión):", session.message);
           return "unavailable";
         }
+        if (__DEV__) tabletLog("sessionId:", session.sessionId);
         const liveness = await import("expo-face-liveness-for-aws-amplify");
         moduleRef.current = liveness;
         if (!isCurrent()) return "stale";
@@ -124,9 +125,10 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
       sessionId={capture.sessionId}
       region={capture.region}
       disableStartView
-      onAnalysisComplete={() =>
-        finish(capture.runId, { kind: "complete", sessionId: capture.sessionId })
-      }
+      onAnalysisComplete={() => {
+        if (__DEV__) tabletLog("sessionId:", capture.sessionId);
+        finish(capture.runId, { kind: "complete", sessionId: capture.sessionId });
+      }}
       onError={(event) => {
         const outcome = classifyLivenessError(event.nativeEvent.code);
         tabletLog("detector onError:", event.nativeEvent.code ?? "sin código", "→", outcome);

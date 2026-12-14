@@ -32,10 +32,12 @@ import {
   getPendingOpenDayDate,
   getScheduleForDay,
   getStatusColor,
+  getUsableFhPermission,
   getWorkflowCategories,
   isApplyFlagEnabled,
   isBreakVisible,
   isJornadaStartType,
+  isNonWorkingHoliday,
   parseBackendDate,
   resolvePunchTypeForApi,
   tagsOfCategory,
@@ -458,6 +460,37 @@ export function describeNoTabletAction(input: PunchVisibilityInput): string {
   ].join(" · ");
 }
 
+const HOLIDAY_NOTICE_BASE = "Hoy es día no laborable";
+
+const holidayReason = (holiday: TodayHoliday | null) => holiday?.name.trim() ?? "";
+
+/**
+ * Aviso de reposo (mismo texto base que Registrar Acceso): solo si hoy (RD)
+ * es el feriado no laborable, así al cambiar de día deja de salir.
+ */
+export function formatTabletHolidayNotice(holiday: TodayHoliday | null, now: Date): string | null {
+  if (!isNonWorkingHoliday(holiday, now)) return null;
+  const reason = holidayReason(holiday);
+  return reason ? `${HOLIDAY_NOTICE_BASE}: ${reason}.` : `${HOLIDAY_NOTICE_BASE}.`;
+}
+
+/**
+ * Texto de "sin acción". Es del feriado cuando hoy es no laborable, la
+ * jornada no está activa (la salida nunca la bloquea el feriado) y no hay un
+ * permiso Fuera de Horario utilizable (con FH sí se entra en feriado).
+ * Cualquier otra causa conserva NO_ACTION_MESSAGE.
+ */
+export function getTabletNoActionMessage(input: PunchVisibilityInput): string {
+  const { now, punches, permissions, holiday } = input;
+  const holidayBlocks =
+    isNonWorkingHoliday(holiday, now) &&
+    !isJornadaStartType(findLastJornadaPunch(punches)?.type ?? "") &&
+    !getUsableFhPermission(permissions, punches, now);
+  if (!holidayBlocks) return NO_ACTION_MESSAGE;
+  const reason = holidayReason(holiday);
+  return `${HOLIDAY_NOTICE_BASE}${reason ? ` (${reason})` : ""}. No hay acciones disponibles.`;
+}
+
 export function getTabletOpenDay(identity: TabletIdentifyResponse): Date | null {
   return getPendingOpenDayDate(
     buildOpenDayFromChooseSchool({
@@ -657,7 +690,13 @@ export type TabletPunchEvent =
   | { type: "cancel" }
   | { type: "fail" }
   | { type: "unavailable" }
-  | { type: "identified"; identity: TabletIdentifyResponse; action: TabletAction | null }
+  | {
+      type: "identified";
+      identity: TabletIdentifyResponse;
+      action: TabletAction | null;
+      /** Texto de "sin acción" (getTabletNoActionMessage); se ignora si hay acción. */
+      noActionMessage?: string;
+    }
   | { type: "punched"; result: TabletPunchResult; reason?: Tag }
   | { type: "punchFailed" }
   | { type: "punchMessage"; message: string }
@@ -700,7 +739,11 @@ export function reduceTabletPunch(
     case "identified":
       if (flow.state !== "recognizing" || session) return machine;
       return {
-        flow: { state: nextStateAfterIdentify(event.action), attempts: flow.attempts },
+        flow: {
+          state: nextStateAfterIdentify(event.action),
+          attempts: flow.attempts,
+          ...(!event.action && event.noActionMessage ? { message: event.noActionMessage } : {}),
+        },
         session: {
           person: event.identity.schoolUser,
           userSchedules: event.identity.userSchedules,

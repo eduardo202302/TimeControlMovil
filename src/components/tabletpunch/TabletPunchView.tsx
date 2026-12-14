@@ -37,6 +37,7 @@ import {
   getHandoffStage,
   getIdleBand,
   getPreviewReleaseMs,
+  getTabletNoActionMessage,
   getTabletOpenDay,
   getTabletPunchLayout,
   hasFailedAttempt,
@@ -297,7 +298,12 @@ export default function TabletPunchView() {
       holiday: todayHoliday,
     });
     const action = resolveTabletAction({ ...input, hasBreakTags: MOCK_BREAK_TAGS.length > 0 });
-    dispatch({ type: "identified", identity, action });
+    dispatch({
+      type: "identified",
+      identity,
+      action,
+      ...(action ? {} : { noActionMessage: getTabletNoActionMessage(input) }),
+    });
     if (!action) {
       abortRef.current = null;
       return;
@@ -374,8 +380,14 @@ export default function TabletPunchView() {
       log("acción:", action?.type ?? "ninguna", "· permisos:", identity.permissionsToday.length);
       if (!action) {
         log("sin acción:", describeNoTabletAction(input));
-        if (livenessPassed) dispatch({ type: "identified", identity, action });
-        else endRun({ type: "fail" });
+        if (livenessPassed) {
+          dispatch({
+            type: "identified",
+            identity,
+            action,
+            noActionMessage: getTabletNoActionMessage(input),
+          });
+        } else endRun({ type: "fail" });
         abortRef.current = null;
         locationRef.current = null;
         return;
@@ -649,6 +661,7 @@ export default function TabletPunchView() {
           flow={flow}
           session={session}
           onHistoryScroll={restartCountdown}
+          holiday={LIVE_FACE_CAPTURE_ENABLED ? company.holiday : todayHoliday}
           capture={
             liveCapturing
               ? { phase: capturePhase, onCancel: punchSending ? undefined : handleCancel }

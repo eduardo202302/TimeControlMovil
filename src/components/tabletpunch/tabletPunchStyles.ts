@@ -364,6 +364,19 @@ export function createTabletPunchStyles(
       backgroundColor: ERROR_TINT_BACKGROUND,
     },
     noticeText: { flex: 1, fontSize: font(17), fontWeight: "700", color: ERROR_TEXT },
+    // Mismo aviso de feriado que Registrar Acceso (holidayNotice de punchinout).
+    holidayNotice: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: scale(12),
+      paddingHorizontal: scale(16),
+      paddingVertical: verticalScale(14),
+      borderRadius: RADIUS_LG,
+      borderWidth: 1,
+      borderColor: WARNING_TINT_BORDER,
+      backgroundColor: WARNING_TINT_BACKGROUND,
+    },
+    holidayNoticeText: { flex: 1, fontSize: font(17), fontWeight: "600", color: WARNING_TEXT_STRONG },
 
     step: {
       flexDirection: "row",
