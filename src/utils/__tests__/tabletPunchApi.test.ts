@@ -5,6 +5,9 @@ import {
   classifyIdentifyFailure,
   classifyPunchFailure,
   createLivenessSession,
+  describeFailedBody,
+  describeRequestError,
+  getTabletSessionCredentials,
   identifyByLiveness,
   IDENTIFY_ERROR,
   LIVENESS_SESSION_ERROR,
@@ -17,8 +20,11 @@ import {
   PUNCH_SESSION_USED_MESSAGE,
   PUNCH_UNAVAILABLE_ERROR,
   punchTablet,
+  readChooseSchoolSnapshot,
+  sanitizeLogText,
   toImageDataUri,
 } from "../tabletPunchApi";
+import * as Storage from "../storage";
 
 jest.mock("../storage", () => ({
   getItemAsync: jest.fn(async () => null),
@@ -28,6 +34,11 @@ jest.mock("../storage", () => ({
 jest.mock("axios");
 
 const mockedPost = axios.post as unknown as jest.Mock;
+const mockedGetItem = Storage.getItemAsync as unknown as jest.Mock;
+
+/** SecureStore simulado para un solo test (por defecto devuelve null). */
+const secureStoreWith = (values: Record<string, string>) =>
+  mockedGetItem.mockImplementation(async (key: string) => values[key] ?? null);
 
 const CREDENTIALS = {
   accessKeyId: "AKIA",
@@ -120,7 +131,50 @@ describe("parseLivenessSessionResponse", () => {
 describe("createLivenessSession", () => {
   beforeEach(() => {
     mockedPost.mockReset();
+    mockedGetItem.mockImplementation(async () => null);
+    jest.spyOn(console, "warn").mockImplementation(() => {});
     useSchoolStore.setState({ token: "jwt", urlColegio: "https://api.test" });
+  });
+
+  it("logout → login: store sin token, SecureStore con el nuevo → lo usa (leído en la llamada)", async () => {
+    useSchoolStore.setState({ token: null });
+    secureStoreWith({ token: "jwt-nuevo" });
+    mockedPost.mockResolvedValue({ status: 200, data: OK_BODY });
+    expect((await createLivenessSession()).ok).toBe(true);
+    expect(mockedPost.mock.calls[0][2].headers.Authorization).toBe("Bearer jwt-nuevo");
+
+    // Cambia la compañía/servidor en el store: la siguiente llamada lo toma.
+    useSchoolStore.setState({ token: "jwt-2", urlColegio: "https://otra.test" });
+    await createLivenessSession();
+    expect(mockedPost.mock.calls[1][0]).toBe("https://otra.test/punches/liveness/session");
+    expect(mockedPost.mock.calls[1][2].headers.Authorization).toBe("Bearer jwt-2");
+  });
+
+  it("success false → log con HTTP, success y message del servidor", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockedPost.mockResolvedValue({ status: 200, data: { success: false, message: "Sin cupo" } });
+    expect((await createLivenessSession()).ok).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      "[tabletpunch] createLivenessSession:",
+      'HTTP 200 · success=false · servidor: "Sin cupo"',
+    );
+  });
+
+  it("error HTTP → log con code, status y message, sin token", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockedPost.mockRejectedValue({
+      code: "ERR_BAD_REQUEST",
+      message: "Request failed with status code 401",
+      response: { status: 401, data: { message: "Invalid token" } },
+      config: { headers: { Authorization: "Bearer jwt" } },
+    });
+    warn.mockClear();
+    await createLivenessSession();
+    const line = String(warn.mock.calls[0][1]);
+    expect(line).toContain("code=ERR_BAD_REQUEST");
+    expect(line).toContain("HTTP 401");
+    expect(line).toContain('servidor: "Invalid token"');
+    expect(line).not.toContain("jwt");
   });
 
   it("POST con Authorization y platform App → resultado parseado", async () => {
@@ -134,7 +188,7 @@ describe("createLivenessSession", () => {
     expect(result.ok).toBe(true);
   });
 
-  it("sin token en el store → ok false sin llamar al API", async () => {
+  it("sin token en el store ni en SecureStore → ok false sin llamar al API", async () => {
     useSchoolStore.setState({ token: null });
     expect(await createLivenessSession()).toEqual({ ...FAILED, message: LIVENESS_SESSION_ERROR });
     expect(mockedPost).not.toHaveBeenCalled();
@@ -215,10 +269,36 @@ describe("parseIdentifyResponse", () => {
         schoolUser: SCHOOL_USER,
         userSchedules: IDENTIFY_BODY.data.userSchedules,
         punchesToday: IDENTIFY_BODY.data.punchesToday,
+        permissionsToday: [],
+        openDayEvents: [],
       },
       referenceImageBase64: "/9j/4AAQ",
       livenessPassed: true,
     });
+  });
+
+  it("jornada abierta y permisos del día → se conservan", () => {
+    const openDayEvents = [
+      { id: 3, type: "InicioJornada", status: "A Tiempo", createdDate: "2026-12-10 08:00:00" },
+    ];
+    const permissionsToday = [{ id: 7, fromTime: "08:00", toTime: "10:00" }];
+    const schoolUser = { ...SCHOOL_USER, punchOpen: true, dateOpen: "2026-12-10 08:00:00" };
+    const result = parseIdentifyResponse({
+      ...IDENTIFY_BODY,
+      data: { ...IDENTIFY_BODY.data, schoolUser, openDayEvents, permissionsToday },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      identity: { schoolUser, openDayEvents, permissionsToday },
+    });
+  });
+
+  it("permissionsToday u openDayEvents que no son arreglo → []", () => {
+    const result = parseIdentifyResponse({
+      ...IDENTIFY_BODY,
+      data: { ...IDENTIFY_BODY.data, permissionsToday: null, openDayEvents: {} },
+    });
+    expect(result).toMatchObject({ ok: true, identity: { permissionsToday: [], openDayEvents: [] } });
   });
 
   it("livenessPassed false → se conserva false", () => {
@@ -230,7 +310,13 @@ describe("parseIdentifyResponse", () => {
     const result = parseIdentifyResponse({ success: true, data: { schoolUser: SCHOOL_USER } });
     expect(result).toEqual({
       ok: true,
-      identity: { schoolUser: SCHOOL_USER, userSchedules: [], punchesToday: [] },
+      identity: {
+        schoolUser: SCHOOL_USER,
+        userSchedules: [],
+        punchesToday: [],
+        permissionsToday: [],
+        openDayEvents: [],
+      },
       referenceImageBase64: null,
       livenessPassed: true,
     });
@@ -388,8 +474,44 @@ describe("identifyByLiveness / punchTablet", () => {
 
   beforeEach(() => {
     mockedPost.mockReset();
+    mockedGetItem.mockImplementation(async () => null);
     jest.spyOn(console, "warn").mockImplementation(() => {});
     useSchoolStore.setState({ token: "jwt", urlColegio: "https://api.test" });
+  });
+
+  it("store sin token → usa el de SecureStore", async () => {
+    useSchoolStore.setState({ token: null });
+    secureStoreWith({ token: "jwt-nuevo" });
+    mockedPost.mockResolvedValue({ data: IDENTIFY_BODY });
+    expect((await identifyByLiveness("sess-1")).ok).toBe(true);
+    expect(mockedPost.mock.calls[0][2].headers.Authorization).toBe("Bearer jwt-nuevo");
+  });
+
+  it("unavailable por respuesta → log con status y message; attempt no se loguea aquí", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockedPost.mockResolvedValue({ status: 200, data: { success: false, message: "Falla interna" } });
+    await identifyByLiveness("sess-1");
+    expect(warn).toHaveBeenCalledWith(
+      "[tabletpunch] identifyByLiveness:",
+      'HTTP 200 · success=false · servidor: "Falla interna"',
+    );
+    warn.mockClear();
+    mockedPost.mockResolvedValue({
+      status: 200,
+      data: { success: false, message: "No se pudo identificar el usuario." },
+    });
+    await identifyByLiveness("sess-1");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("ponche: red caída → log con code y sin respuesta HTTP", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockedPost.mockRejectedValue({ code: "ERR_NETWORK", message: "Network Error" });
+    await punchTablet(PAYLOAD);
+    expect(warn).toHaveBeenCalledWith(
+      "[tabletpunch] punchTablet:",
+      'code=ERR_NETWORK · sin respuesta HTTP · error: "Network Error"',
+    );
   });
 
   it("identify: POST con sessionId, headers, timeout y signal", async () => {
@@ -439,5 +561,107 @@ describe("identifyByLiveness / punchTablet", () => {
     expect((await identifyByLiveness("sess-1")).ok).toBe(false);
     expect(await punchTablet(PAYLOAD)).toMatchObject({ ok: false, kind: "unavailable" });
     expect(mockedPost).not.toHaveBeenCalled();
+  });
+});
+
+describe("getTabletSessionCredentials", () => {
+  beforeEach(() => {
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    mockedGetItem.mockImplementation(async () => null);
+  });
+
+  it("store primero; SecureStore solo para lo que falta", async () => {
+    useSchoolStore.setState({ token: "jwt", urlColegio: "https://api.test" });
+    secureStoreWith({ token: "otro", urlColegio: "https://otro.test" });
+    expect(await getTabletSessionCredentials()).toEqual({ token: "jwt", urlColegio: "https://api.test" });
+    useSchoolStore.setState({ token: null, urlColegio: null });
+    expect(await getTabletSessionCredentials()).toEqual({ token: "otro", urlColegio: "https://otro.test" });
+  });
+
+  it("sin token en ningún lado → null y log sin valores", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    useSchoolStore.setState({ token: null, urlColegio: "https://api.test" });
+    expect(await getTabletSessionCredentials()).toBeNull();
+    expect(warn).toHaveBeenCalledWith("[tabletpunch] sin sesión:", "token falta, servidor ok");
+  });
+
+  it("SecureStore lanza → null", async () => {
+    useSchoolStore.setState({ token: null, urlColegio: null });
+    mockedGetItem.mockRejectedValue(new Error("keystore"));
+    expect(await getTabletSessionCredentials()).toBeNull();
+  });
+});
+
+describe("logs de error", () => {
+  it("sanitizeLogText: oculta Bearer, une líneas y recorta", () => {
+    expect(sanitizeLogText("auth Bearer abc.def.ghi falló")).toBe("auth Bearer *** falló");
+    expect(sanitizeLogText("a\n  b")).toBe("a b");
+    expect(sanitizeLogText("x".repeat(200))).toBe(`${"x".repeat(160)}…`);
+    expect(sanitizeLogText("  ")).toBeNull();
+    expect(sanitizeLogText(42)).toBeNull();
+  });
+
+  it("describeRequestError: code, status y message; tolera cualquier cosa", () => {
+    expect(
+      describeRequestError({
+        code: "ECONNABORTED",
+        message: "timeout of 20000ms exceeded",
+      }),
+    ).toBe('code=ECONNABORTED · sin respuesta HTTP · error: "timeout of 20000ms exceeded"');
+    expect(
+      describeRequestError({
+        code: "ERR_BAD_RESPONSE",
+        message: "Request failed with status code 500",
+        response: { status: 500, data: { message: "Error interno" } },
+      }),
+    ).toBe(
+      'code=ERR_BAD_RESPONSE · HTTP 500 · servidor: "Error interno" · error: "Request failed with status code 500"',
+    );
+    expect(describeRequestError(null)).toBe("code=— · sin respuesta HTTP");
+    expect(describeRequestError(new Error("sin sesión"))).toBe('code=— · sin respuesta HTTP · error: "sin sesión"');
+  });
+
+  it("describeFailedBody: status desconocido y cuerpo no objeto", () => {
+    expect(describeFailedBody(undefined, "<html>")).toBe("HTTP ? · cuerpo no es objeto");
+    expect(describeFailedBody(200, { success: true })).toBe("HTTP 200 · success=true");
+  });
+});
+
+describe("readChooseSchoolSnapshot", () => {
+  const todayHoliday = { id: 4, name: "Navidad", holidayDate: "2026-12-25T00:00:00.000Z", working: 0 };
+
+  it("settings de data.school (o school en la raíz) y feriado de data.todayHoliday", () => {
+    const settings = { isApplyBreak: true };
+    expect(
+      readChooseSchoolSnapshot({ success: true, data: { school: { settings }, todayHoliday } }),
+    ).toEqual({
+      settings,
+      holiday: { id: 4, name: "Navidad", holidayDate: "2026-12-25", working: false },
+    });
+    expect(readChooseSchoolSnapshot({ success: true, data: {}, school: { settings } })).toEqual({
+      settings,
+      holiday: null,
+    });
+  });
+
+  it("éxito sin settings → settings null; sin éxito o cuerpo inválido → null", () => {
+    expect(readChooseSchoolSnapshot({ success: true, data: { school: {} } })).toEqual({
+      settings: null,
+      holiday: null,
+    });
+    expect(readChooseSchoolSnapshot({ success: false, data: { school: { settings: {} } } })).toBeNull();
+    expect(readChooseSchoolSnapshot(null)).toBeNull();
+  });
+});
+
+describe("tabletPosition en el store", () => {
+  it("logout y clear la borran", () => {
+    const position = { coords: { latitude: 18.47, longitude: -69.9 }, at: 1 };
+    for (const reset of ["logout", "clear"] as const) {
+      useSchoolStore.getState().setTabletPosition(position);
+      expect(useSchoolStore.getState().tabletPosition).toBe(position);
+      useSchoolStore.getState()[reset]();
+      expect(useSchoolStore.getState().tabletPosition).toBeNull();
+    }
   });
 });

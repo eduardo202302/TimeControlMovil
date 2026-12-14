@@ -1,4 +1,9 @@
-import type { TodayHoliday, UserSchedule } from "../../types/typeStore/SchoolStoreType";
+import type {
+  TabletPosition,
+  TodayHoliday,
+  User,
+  UserSchedule,
+} from "../../types/typeStore/SchoolStoreType";
 import { getBreakWindowConfig } from "../constants/breakWindow";
 import {
   DANGER_TINT_BACKGROUND,
@@ -16,20 +21,31 @@ import {
   type PunchKind,
   type PunchVisibilityInput,
 } from "./punchActionRules";
+import { isLocationValidationEnabled, type PunchCoordinates } from "./punchLocation";
 import {
+  buildOpenDayFromChooseSchool,
+  findLastJornadaPunch,
   formatLateDuration,
+  getBreakTagCategoryId,
   getButtonVisibilityMinutes,
   getLateMinutes,
+  getPendingOpenDayDate,
   getScheduleForDay,
   getStatusColor,
+  getWorkflowCategories,
   isApplyFlagEnabled,
+  isBreakVisible,
+  isJornadaStartType,
   parseBackendDate,
   resolvePunchTypeForApi,
+  tagsOfCategory,
   toRD,
+  toRDDateString,
   WEEK_DAYS,
   type PunchCategory,
   type PunchEvent,
   type Tag,
+  type UserDayPermission,
 } from "./punchRules";
 
 export type TabletPunchState =
@@ -59,7 +75,6 @@ export const NO_ACTION_MESSAGE = "No hay acciones disponibles en este momento se
 export const UNAVAILABLE_MESSAGE =
   "No se pudo iniciar la verificación. Revisa la conexión e inténtalo de nuevo.";
 
-export const BREAK_NOT_AVAILABLE_MESSAGE = "El Break todavía no está disponible en la tableta.";
 export const LOCATION_UNAVAILABLE_MESSAGE =
   "No se pudo obtener la ubicación de la tableta. Inténtalo de nuevo.";
 export const REASON_TIMEOUT_SECONDS = 60;
@@ -104,6 +119,19 @@ function failAttempt(flow: TabletPunchFlow): TabletPunchFlow {
 
 export function canReturnToIdle(flow: TabletPunchFlow): boolean {
   return flow.state === "registered" || flow.state === "noAction" || flow.state === "blocked";
+}
+
+/** Subtítulo de la banda en registrado/sin acción/bloqueado: solo el panel izquierdo vuelve. */
+export const RETURN_BAND_SUBTITLE = "Toca la imagen para volver al inicio";
+
+/**
+ * Qué hace un toque en el panel izquierdo (cámara): en idle arranca, en
+ * registrado/sin acción/bloqueado vuelve al inicio, en lo demás nada. El panel
+ * derecho (tarjeta e historial) nunca vuelve al inicio.
+ */
+export function getCameraPaneTap(flow: TabletPunchFlow): "start" | "return" | null {
+  if (flow.state === "idle") return "start";
+  return canReturnToIdle(flow) ? "return" : null;
 }
 
 export function hasFailedAttempt(flow: TabletPunchFlow): boolean {
@@ -350,6 +378,7 @@ export function buildTabletPunchInput({
   now,
   userSchedules,
   punchesToday,
+  permissions,
   companySettings,
   userSettings,
   holiday,
@@ -357,6 +386,7 @@ export function buildTabletPunchInput({
   now: Date;
   userSchedules: UserSchedule[];
   punchesToday: PunchEvent[];
+  permissions: UserDayPermission[];
   companySettings: Record<string, unknown> | null | undefined;
   userSettings: Record<string, unknown> | null | undefined;
   holiday: TodayHoliday | null;
@@ -365,7 +395,7 @@ export function buildTabletPunchInput({
     now,
     schedule: getScheduleForDay(userSchedules, now),
     punches: punchesToday,
-    permissions: [],
+    permissions,
     holiday,
     buttonVisibility: getButtonVisibilityMinutes(companySettings),
     breakConfig: getBreakWindowConfig(companySettings),
@@ -396,6 +426,153 @@ export function resolveTabletAction(
   };
 }
 
+const onOff = (value: boolean) => (value ? "sí" : "no");
+
+/**
+ * Una línea para el log cuando `resolveTabletAction` no da acción: jornada
+ * activa, categorías del flujo, horario, feriado, flags efectivos
+ * (isApplyLunch/isApplyBreak), ventanas del Break vigentes y permisos del día
+ * (solo cuántos y sus horas). Sin nombres, ids ni datos de la persona.
+ */
+export function describeNoTabletAction(input: PunchVisibilityInput): string {
+  const { now, schedule, punches, permissions, holiday, breakConfig: b } = input;
+  const jornadaActive = isJornadaStartType(findLastJornadaPunch(punches)?.type ?? "");
+  const permissionHours = permissions
+    .map((p) => `${String(p.fromTime ?? "").slice(0, 5)}–${String(p.toTime ?? "").slice(0, 5)}`)
+    .join(", ");
+  return [
+    `jornada ${jornadaActive ? "activa" : "no activa"}`,
+    `flujo: ${getWorkflowCategories(punches).join("/")}`,
+    `horario: ${
+      schedule
+        ? `${String(schedule.workEntryTime ?? "").slice(0, 5)}–${String(schedule.workExitTime ?? "").slice(0, 5)}`
+        : "sin horario hoy"
+    }`,
+    `feriado: ${holiday ? (holiday.working ? "laborable" : "sí") : "no"}`,
+    `isApplyLunch: ${onOff(input.applyLunch)}`,
+    `isApplyBreak: ${onOff(input.applyBreak)}`,
+    `Break ventanas (min): entrada+${b.startAfterEntry} almuerzo−${b.endBeforeLunch} ` +
+      `tras almuerzo+${b.startAfterLunch} salida−${b.endBeforeExit} enfriamiento ${b.cooldownAfterBreak}`,
+    `Break en ventana: ${onOff(isBreakVisible(punches, now, schedule, b))}`,
+    `permisos: ${permissions.length}${permissionHours ? ` (${permissionHours})` : ""}`,
+  ].join(" · ");
+}
+
+export function getTabletOpenDay(identity: TabletIdentifyResponse): Date | null {
+  return getPendingOpenDayDate(
+    buildOpenDayFromChooseSchool({
+      punchOpen: identity.schoolUser.punchOpen,
+      dateOpen: identity.schoolUser.dateOpen,
+      openDayEvents: identity.openDayEvents,
+    }),
+  );
+}
+
+export function formatOpenDayMessage(date: Date): string {
+  const [, month, day] = toRDDateString(date).split("-");
+  return `Tienes la jornada del ${day}/${month} sin cerrar. Ciérrala desde tu teléfono o comunícate con el administrador.`;
+}
+
+export const TABLET_COMPANY_REFRESH_MS = 30 * 60_000;
+export const TABLET_COMPANY_CHECK_MS = 60_000;
+
+export function shouldRefreshTabletCompany(lastAt: number | null, nowMs: number): boolean {
+  if (lastAt === null || nowMs - lastAt >= TABLET_COMPANY_REFRESH_MS) return true;
+  return toRDDateString(new Date(lastAt)) !== toRDDateString(new Date(nowMs));
+}
+
+export function getSessionCompanySettings(user: User | null): Record<string, unknown> | null {
+  const settings = user?.user?.schoolUsers?.[0]?.school?.settings ?? user?.school?.settings;
+  return settings && typeof settings === "object" ? settings : null;
+}
+
+export function selectBreakTags(
+  allTags: Tag[],
+  settings: Record<string, unknown> | null,
+  previous: Tag[] | null,
+): Tag[] | null {
+  return allTags.length === 0 ? previous : tagsOfCategory(allTags, getBreakTagCategoryId(settings));
+}
+
+export const BREAK_TAGS_UNAVAILABLE_MESSAGE =
+  "No se pudieron cargar los motivos del Break. Inténtalo de nuevo.";
+
+export function needsBreakTagsLoad(
+  action: TabletAction,
+  breakTags: Tag[] | null,
+  settings: Record<string, unknown> | null,
+): boolean {
+  return (
+    isBreakStartType(action.type) &&
+    breakTags === null &&
+    getBreakTagCategoryId(settings) !== undefined
+  );
+}
+
+export function shouldRequestTabletLocationPermission(permission: { status: string }): boolean {
+  return permission.status === "undetermined";
+}
+
+export const TABLET_POSITION_MAX_AGE_MS = 30 * 60_000;
+export const TABLET_POSITION_REFRESH_MS = 10 * 60_000;
+
+export function getValidTabletPosition(
+  saved: TabletPosition | null,
+  nowMs: number,
+): PunchCoordinates | null {
+  return saved && nowMs - saved.at < TABLET_POSITION_MAX_AGE_MS ? saved.coords : null;
+}
+
+/**
+ * Tras una lectura fallida, el ponche vuelve a pedir una lectura nueva solo si
+ * pasaron MÁS de estos ms desde el fallo; antes usa el respaldo sin leer (cada
+ * lectura fallida espera ~10 s). Independiente del refresco en segundo plano
+ * (foco + cada TABLET_POSITION_REFRESH_MS).
+ */
+export const TABLET_POSITION_RETRY_MS = 60_000;
+
+/**
+ * Qué hacer al ponchar: "saved" usar la guardada vigente, "join" esperar la
+ * lectura que ya está en curso, "fallback" no leer (falló hace poco) y
+ * "read" pedir una lectura nueva.
+ */
+export type TabletLocationPlan = "saved" | "join" | "read" | "fallback";
+
+export function planTabletLocation({
+  hasValidSaved,
+  inFlight,
+  lastFailureAt,
+  nowMs,
+}: {
+  hasValidSaved: boolean;
+  inFlight: boolean;
+  lastFailureAt: number | null;
+  nowMs: number;
+}): TabletLocationPlan {
+  if (hasValidSaved) return "saved";
+  if (inFlight) return "join";
+  if (lastFailureAt !== null && nowMs - lastFailureAt <= TABLET_POSITION_RETRY_MS) return "fallback";
+  return "read";
+}
+
+export function resolveTabletCoordinates(
+  fresh: PunchCoordinates | null,
+  saved: TabletPosition | null,
+  dev: PunchCoordinates | null,
+): PunchCoordinates | null {
+  return fresh ?? (saved ? null : dev);
+}
+
+export function isTabletLocationRequired(
+  userSettings: Record<string, unknown> | null | undefined,
+  companySettings: Record<string, unknown> | null | undefined,
+): boolean {
+  return isLocationValidationEnabled(
+    userSettings as { isValidLocation?: boolean } | undefined,
+    companySettings as { isValidLocation?: boolean } | undefined,
+  );
+}
+
 export function parseDevCoordinates(
   raw: string | undefined,
 ): { latitude: number; longitude: number } | null {
@@ -405,6 +582,46 @@ export function parseDevCoordinates(
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
   if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
   return { latitude, longitude };
+}
+
+const DATE_ONLY_TEXT_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Hora del ponche registrado: la `createdDate` del evento que devuelve
+ * /punches/tablet (la que guardó el servidor). Sin ella, o si solo trae la
+ * fecha, la hora local del envío.
+ */
+export function resolveTabletPunchedAt(
+  event: { createdDate?: unknown } | null | undefined,
+  sentAt: Date,
+): Date {
+  const raw = typeof event?.createdDate === "string" ? event.createdDate.trim() : "";
+  if (!raw || DATE_ONLY_TEXT_RE.test(raw)) return sentAt;
+  return parseBackendDate(raw) ?? sentAt;
+}
+
+/** Motivos del Break en filas de dos (la última puede quedar con uno). */
+export function getReasonRows<T>(tags: T[]): T[][] {
+  const rows: T[][] = [];
+  for (let i = 0; i < tags.length; i += 2) rows.push(tags.slice(i, i + 2));
+  return rows;
+}
+
+export const LIVENESS_DISABLED_MESSAGE =
+  "La verificación facial no está disponible en esta compañía. Comunícate con el administrador.";
+
+const LIVENESS_DISABLED_SERVER_TEXT = "la prueba de vida no esta habilitada";
+
+/** ¿La sesión falló porque la compañía no tiene habilitada la prueba de vida? */
+export function isLivenessDisabledMessage(message: unknown): boolean {
+  if (typeof message !== "string") return false;
+  const normalized = message
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized.includes(LIVENESS_DISABLED_SERVER_TEXT);
 }
 
 export function isBreakStartType(type: string): boolean {
@@ -445,6 +662,7 @@ export type TabletPunchEvent =
   | { type: "punchFailed" }
   | { type: "punchMessage"; message: string }
   | { type: "punchUnavailable"; message: string }
+  | { type: "notice"; message: string }
   | { type: "attemptsExpired" }
   | { type: "reset" };
 
@@ -518,6 +736,9 @@ export function reduceTabletPunch(
         flow: { state: "idle", attempts: flow.attempts, unavailable: true, message: event.message },
         session: null,
       };
+    case "notice":
+      if (flow.state !== "recognizing" || session) return machine;
+      return { flow: { state: "idle", attempts: flow.attempts, message: event.message }, session: null };
     case "attemptsExpired":
       return hasFailedAttempt(flow) ? INITIAL_TABLET_PUNCH_MACHINE : machine;
     case "reset":

@@ -17,6 +17,7 @@ import type { Tag } from "../../utils/punchRules";
 import {
   hasFailedAttempt,
   PREPARING_CAMERA_MESSAGE,
+  RETURN_BAND_SUBTITLE,
   type TabletIdleBand,
   type TabletPunchFlow,
   type TabletPunchSession,
@@ -31,7 +32,12 @@ interface Props {
   session: TabletPunchSession | null;
   tags: Tag[];
   countdownKey: number;
-  onStart: () => void;
+  /**
+   * Toque en el panel: en idle arranca, en registrado/sin acción/bloqueado
+   * vuelve al inicio (getCameraPaneTap). undefined = el panel no responde.
+   */
+  onPaneTap?: () => void;
+  paneTapIsReturn?: boolean;
   onCancel: () => void;
   onPickReason: (tag: Tag) => void;
   onAutoReturn: () => void;
@@ -70,7 +76,8 @@ export default function TabletCameraPane({
   session,
   tags,
   countdownKey,
-  onStart,
+  onPaneTap,
+  paneTapIsReturn = false,
   onCancel,
   onPickReason,
   onAutoReturn,
@@ -123,11 +130,13 @@ export default function TabletCameraPane({
   return (
     <Pressable
       style={styles.camera}
-      onPress={onStart}
-      disabled={!isIdle}
-      accessible={isIdle}
-      accessibilityRole={isIdle ? "button" : undefined}
-      accessibilityLabel={isIdle ? idleBand.a11yLabel : undefined}
+      onPress={onPaneTap}
+      disabled={!onPaneTap}
+      accessible={!!onPaneTap}
+      accessibilityRole={onPaneTap ? "button" : undefined}
+      accessibilityLabel={
+        onPaneTap ? (paneTapIsReturn ? "Volver al inicio" : idleBand.a11yLabel) : undefined
+      }
     >
       {!live && (
         <View style={styles.cameraChip}>
@@ -195,7 +204,7 @@ export default function TabletCameraPane({
       {recognized && (
         <View style={styles.band}>
           <Ionicons name="checkmark-circle-outline" size={scale(30)} color={ONLINE_DOT} />
-          {bandText("Rostro reconocido", "Toca la pantalla para volver al inicio")}
+          {bandText("Rostro reconocido", RETURN_BAND_SUBTITLE)}
           <TabletAutoReturn key={countdownKey} onDone={onAutoReturn} style={styles.bandCount} />
         </View>
       )}
@@ -204,7 +213,7 @@ export default function TabletCameraPane({
           <Ionicons name="alert-circle-outline" size={scale(30)} color={HEADER_TEXT} />
           {bandText(
             "No pudimos validar tu identidad",
-            "Toca la pantalla para volver al inicio",
+            RETURN_BAND_SUBTITLE,
             styles.bandSubtitleBlocked,
           )}
           <TabletAutoReturn key={countdownKey} onDone={onAutoReturn} />

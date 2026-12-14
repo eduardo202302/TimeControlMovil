@@ -55,6 +55,38 @@ const OVAL_OFFSET_Y = 70;
  * alcanzar las esquinas del panel de cámara (overflow: hidden recorta el resto).
  */
 const PREVIEW_MASK_WIDTH = 1000;
+// Banda inferior del panel de cámara. El selector de motivos reserva su alto
+// (abajo + relleno + botón Cancelar + separación) para no quedar debajo.
+const BAND_INSET = 24;
+const BAND_PADDING_Y = 18;
+const BAND_BUTTON_HEIGHT = 44;
+const REASON_BAND_GAP = 16;
+// Botones de motivo del Break: ~60 % del alto anterior (84), nunca por debajo
+// del mínimo de toque (48 dp, sin escalar). Separación más corta para que
+// quepan más motivos sin scroll.
+const REASON_BUTTON_HEIGHT = 50;
+const MIN_TOUCH_TARGET_DP = 48;
+const REASON_BUTTON_FONT = 17;
+const REASON_BUTTON_PADDING_X = 12;
+const REASON_GRID_GAP = 12;
+const REASON_BUTTON_BORDER = 1;
+
+/**
+ * Caja común de cada celda de la grilla de motivos (botón y hueco de la fila
+ * impar). Con `flex: 1` Yoga reparte el espacio DESPUÉS de sumar relleno y
+ * borde, así que el botón salía más ancho que un hueco sin ellos; con la misma
+ * caja las dos columnas miden exactamente lo mismo.
+ */
+function reasonCell(scale: (size: number) => number) {
+  return {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minWidth: 0,
+    paddingHorizontal: scale(REASON_BUTTON_PADDING_X),
+    borderWidth: REASON_BUTTON_BORDER,
+  } as const;
+}
 
 export function createTabletPunchStyles(
   scale: (size: number) => number,
@@ -153,14 +185,14 @@ export function createTabletPunchStyles(
     },
     band: {
       position: "absolute",
-      left: scale(24),
-      right: scale(24),
-      bottom: scale(24),
+      left: scale(BAND_INSET),
+      right: scale(BAND_INSET),
+      bottom: scale(BAND_INSET),
       flexDirection: "row",
       alignItems: "center",
       gap: scale(16),
       paddingHorizontal: scale(22),
-      paddingVertical: verticalScale(18),
+      paddingVertical: verticalScale(BAND_PADDING_Y),
       borderRadius: RADIUS_XL,
       backgroundColor: HEADER_BUTTON_BACKGROUND,
     },
@@ -175,7 +207,7 @@ export function createTabletPunchStyles(
     bandSubtitleBlocked: { color: DANGER_TINT_BACKGROUND },
     bandCount: { fontSize: font(15), color: RIBBON_TEXT_MUTED },
     bandButton: {
-      height: verticalScale(44),
+      height: verticalScale(BAND_BUTTON_HEIGHT),
       paddingHorizontal: scale(18),
       alignItems: "center",
       justifyContent: "center",
@@ -213,23 +245,32 @@ export function createTabletPunchStyles(
       alignSelf: "stretch",
       paddingTop: verticalScale(76),
       paddingHorizontal: scale(36),
+      paddingBottom:
+        scale(BAND_INSET) +
+        verticalScale(2 * BAND_PADDING_Y + BAND_BUTTON_HEIGHT + REASON_BAND_GAP),
       gap: verticalScale(22),
     },
+    reasonScroll: { flex: 1 },
     reasonTitle: { fontSize: font(28), fontWeight: "700", color: HEADER_TEXT },
-    reasonGrid: { gap: verticalScale(16) },
-    reasonRow: { flexDirection: "row", gap: scale(16) },
+    reasonGrid: { gap: verticalScale(REASON_GRID_GAP) },
+    reasonRow: { flexDirection: "row", gap: scale(REASON_GRID_GAP) },
     reasonButton: {
-      flex: 1,
-      height: verticalScale(84),
+      ...reasonCell(scale),
+      height: Math.max(MIN_TOUCH_TARGET_DP, verticalScale(REASON_BUTTON_HEIGHT)),
       alignItems: "center",
       justifyContent: "center",
       borderRadius: RADIUS_XL,
-      borderWidth: 1,
       borderColor: HEADER_BUTTON_ACTIVE_BACKGROUND,
       backgroundColor: HEADER_BUTTON_BACKGROUND,
     },
-    reasonSpacer: { flex: 1 },
-    reasonButtonText: { fontSize: font(20), fontWeight: "500", color: HEADER_TEXT },
+    // Hueco junto al último motivo impar: misma caja que el botón, invisible.
+    reasonSpacer: { ...reasonCell(scale), borderColor: "transparent" },
+    reasonButtonText: {
+      fontSize: font(REASON_BUTTON_FONT),
+      fontWeight: "500",
+      color: HEADER_TEXT,
+      textAlign: "center",
+    },
 
     clockCard: {
       ...CARD_FORM,

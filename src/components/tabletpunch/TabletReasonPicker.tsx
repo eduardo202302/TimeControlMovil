@@ -1,7 +1,8 @@
 import React from "react";
-import { Text, TouchableOpacity, View } from "react-native";
+import { ScrollView, Text, TouchableOpacity, View } from "react-native";
 import type { TabletSchoolUser } from "../../utils/tabletPunchApi";
 import type { Tag } from "../../utils/punchRules";
+import { getReasonRows } from "../../utils/tabletPunchRules";
 import TabletPersonCard from "./TabletPersonCard";
 import type { TabletPunchStyles } from "./tabletPunchStyles";
 
@@ -13,14 +14,18 @@ interface Props {
 }
 
 export default function TabletReasonPicker({ person, tags, onPick, styles }: Props) {
-  const rows: Tag[][] = [];
-  for (let i = 0; i < tags.length; i += 2) rows.push(tags.slice(i, i + 2));
+  const rows = getReasonRows(tags);
 
   return (
     <View style={styles.reason}>
       <TabletPersonCard person={person} compact styles={styles} />
       <Text style={styles.reasonTitle}>Elige el motivo del Break</Text>
-      <View style={styles.reasonGrid}>
+      {/* Ocupa lo que queda sobre la banda; con muchos motivos se desplaza. */}
+      <ScrollView
+        style={styles.reasonScroll}
+        contentContainerStyle={styles.reasonGrid}
+        persistentScrollbar
+      >
         {rows.map((row) => (
           <View key={row[0].id} style={styles.reasonRow}>
             {row.map((tag) => (
@@ -37,7 +42,7 @@ export default function TabletReasonPicker({ person, tags, onPick, styles }: Pro
             {row.length === 1 && <View style={styles.reasonSpacer} />}
           </View>
         ))}
-      </View>
+      </ScrollView>
     </View>
   );
 }

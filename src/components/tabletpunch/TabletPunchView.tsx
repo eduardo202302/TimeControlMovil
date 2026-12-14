@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useCameraPermissions, type CameraView } from "expo-camera";
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { BackHandler, Pressable, Text, View } from "react-native";
+import { BackHandler, Text, View } from "react-native";
 import { TEXT_MUTED } from "@/constants/colors";
 import { useResponsive } from "@/constants/responsive";
 import {
@@ -15,8 +15,7 @@ import {
 } from "@/constants/tabletPunchMock";
 import { useSchoolStore } from "../../../store/useSchoolStore";
 import type { UserSchedule } from "../../../types/typeStore/SchoolStoreType";
-import { expoLocationApi } from "../../utils/locationApi";
-import { getBestEffortCoordinates, type PunchCoordinates } from "../../utils/punchLocation";
+import type { PunchCoordinates } from "../../utils/punchLocation";
 import type { Tag } from "../../utils/punchRules";
 import {
   identifyByLiveness,
@@ -26,30 +25,35 @@ import {
 } from "../../utils/tabletPunchApi";
 import {
   ATTEMPTS_RESET_SECONDS,
-  BREAK_NOT_AVAILABLE_MESSAGE,
+  BREAK_TAGS_UNAVAILABLE_MESSAGE,
   buildTabletPunchInput,
   CAMERA_RELEASE_MS,
-  canReturnToIdle,
   canStartRecognition,
+  describeNoTabletAction,
+  formatOpenDayMessage,
   getCameraAccess,
   getCameraWaitMs,
   getCapturePhase,
   getHandoffStage,
   getIdleBand,
   getPreviewReleaseMs,
+  getTabletOpenDay,
   getTabletPunchLayout,
   hasFailedAttempt,
   INITIAL_TABLET_PUNCH_MACHINE,
-  isBreakStartType,
   isCameraPreviewVisible,
   isPreparingCamera,
+  isTabletLocationRequired,
+  LIVENESS_DISABLED_MESSAGE,
   LOCATION_UNAVAILABLE_MESSAGE,
-  parseDevCoordinates,
+  needsBreakTagsLoad,
   PREVIEW_IDLE_SECONDS,
   REASON_TIMEOUT_SECONDS,
   reduceTabletPunch,
+  getCameraPaneTap,
   resolveIdleTap,
   resolveTabletAction,
+  resolveTabletPunchedAt,
   ROTATE_TABLET_MESSAGE,
   UNSUPPORTED_DEVICE_MESSAGE,
   type CameraHandoffStage,
@@ -64,6 +68,7 @@ import { deleteFrame, takeFrame } from "./tabletFrame";
 import TabletClockCard from "./TabletClockCard";
 import TabletStatusCard from "./TabletStatusCard";
 import { createTabletPunchStyles } from "./tabletPunchStyles";
+import { useTabletCompanyContext } from "./useTabletCompanyContext";
 import {
   LIVE_FACE_CAPTURE_ENABLED,
   tabletLog as log,
@@ -71,12 +76,7 @@ import {
   type LiveCaptureOutcome,
   wait,
 } from "./useTabletLiveCapture";
-
-const LOCATION_TIMEOUT_MS = 10_000;
-
-const DEV_COORDINATES = __DEV__
-  ? parseDevCoordinates(process.env.EXPO_PUBLIC_TABLET_DEV_COORDS)
-  : null;
+import { getTabletCoordinates, useTabletPositionRefresh } from "./useTabletPosition";
 
 interface PendingPunch {
   sessionId: string;
@@ -84,6 +84,8 @@ interface PendingPunch {
   action: TabletAction;
   schedule: UserSchedule | null;
   now: Date;
+  coords: PunchCoordinates | null;
+  livenessPassed: boolean;
 }
 
 export default function TabletPunchView() {
@@ -94,6 +96,8 @@ export default function TabletPunchView() {
   );
   const layout = getTabletPunchLayout(width, height);
   const todayHoliday = useSchoolStore((state) => state.todayHoliday);
+  const company = useTabletCompanyContext();
+  useTabletPositionRefresh();
 
   const [machine, dispatch] = useReducer(reduceTabletPunch, INITIAL_TABLET_PUNCH_MACHINE);
   const [countdownKey, setCountdownKey] = useState(0);
@@ -242,21 +246,35 @@ export default function TabletPunchView() {
   const submitPunch = useCallback(async (controller: AbortController, tag?: Tag) => {
     const pending = pendingRef.current;
     if (!pending) return;
-    const result = await mockCreateTabletPunch(
-      {
-        type: pending.action.type,
-        schoolUserId: pending.schoolUserId,
-        sessionId: pending.sessionId,
-        latitude: 0,
-        longitude: 0,
-        schedule: pending.schedule,
-        tagId: tag?.id,
-      },
-      controller.signal,
-    );
+    const request = {
+      type: pending.action.type,
+      schoolUserId: pending.schoolUserId,
+      sessionId: pending.sessionId,
+      ...pending.coords,
+      schedule: pending.schedule,
+      tagId: tag?.id,
+    };
+    if (LIVE_FACE_CAPTURE_ENABLED) {
+      log("ponche: enviando", request.type, tag ? "con motivo" : "");
+      setPunchSending(true);
+    }
+    const sentAt = new Date();
+    const result = LIVE_FACE_CAPTURE_ENABLED
+      ? await punchTablet(request, controller.signal)
+      : await mockCreateTabletPunch(request, controller.signal);
     if (controller.signal.aborted) return;
-    finishPunch(result, pending.now, tag);
-  }, [finishPunch]);
+    if (LIVE_FACE_CAPTURE_ENABLED) {
+      log("ponche:", result.ok ? result.event.status : `${result.kind} ${result.message}`);
+    }
+    // Hora real: la que guardó el servidor (respaldo: hora local del envío).
+    // Los mocks conservan la hora fija del escenario.
+    const punchedAt =
+      LIVE_FACE_CAPTURE_ENABLED && result.ok
+        ? resolveTabletPunchedAt(result.event, sentAt)
+        : pending.now;
+    if (pending.livenessPassed) finishPunch(result, punchedAt, tag);
+    else endRun({ type: "fail" });
+  }, [finishPunch, endRun]);
 
   const runRecognition = useCallback(async (controller: AbortController) => {
     const liveness = await mockStartLivenessSession(controller.signal);
@@ -273,6 +291,7 @@ export default function TabletPunchView() {
       now,
       userSchedules: identity.userSchedules,
       punchesToday: identity.punchesToday,
+      permissions: identity.permissionsToday,
       companySettings: scenario.companySettings,
       userSettings: MOCK_USER_SETTINGS,
       holiday: todayHoliday,
@@ -289,6 +308,8 @@ export default function TabletPunchView() {
       action,
       schedule: input.schedule,
       now,
+      coords: null,
+      livenessPassed: true,
     };
     if (action.requiresReason) {
       abortRef.current = null;
@@ -319,53 +340,71 @@ export default function TabletPunchView() {
       }
       const endOrFail = (event: TabletPunchEvent) =>
         endRun(livenessPassed ? event : { type: "fail" });
+      const openDay = getTabletOpenDay(identity);
+      if (openDay) {
+        log("jornada pendiente de otro día: sin acción");
+        endOrFail({ type: "notice", message: formatOpenDayMessage(openDay) });
+        return;
+      }
       const now = new Date();
       const input = buildTabletPunchInput({
         now,
         userSchedules: identity.userSchedules,
         punchesToday: identity.punchesToday,
-        companySettings: TABLET_MOCK_SCENARIOS[MOCK_SCENARIO].companySettings,
+        permissions: identity.permissionsToday,
+        companySettings: company.settings,
         userSettings: identity.schoolUser.settings,
-        holiday: todayHoliday,
+        holiday: company.holiday,
       });
-      const action = resolveTabletAction({ ...input, hasBreakTags: MOCK_BREAK_TAGS.length > 0 });
-      log("acción:", action?.type ?? "ninguna");
-      if (livenessPassed) dispatch({ type: "identified", identity, action });
+      let action = resolveTabletAction({
+        ...input,
+        hasBreakTags: (company.breakTags?.length ?? 0) > 0,
+      });
+      if (action && needsBreakTagsLoad(action, company.breakTags, company.settings)) {
+        log("motivos: nunca cargados, se piden ahora");
+        const tags = await company.loadBreakTags();
+        if (controller.signal.aborted) return;
+        if (!tags) {
+          log("motivos: no disponibles");
+          endOrFail({ type: "notice", message: BREAK_TAGS_UNAVAILABLE_MESSAGE });
+          return;
+        }
+        action = { ...action, requiresReason: tags.length > 0 };
+      }
+      log("acción:", action?.type ?? "ninguna", "· permisos:", identity.permissionsToday.length);
       if (!action) {
-        if (!livenessPassed) endRun({ type: "fail" });
+        log("sin acción:", describeNoTabletAction(input));
+        if (livenessPassed) dispatch({ type: "identified", identity, action });
+        else endRun({ type: "fail" });
         abortRef.current = null;
         locationRef.current = null;
         return;
       }
-      if (isBreakStartType(action.type)) {
-        endOrFail({ type: "punchMessage", message: BREAK_NOT_AVAILABLE_MESSAGE });
-        return;
-      }
       const coords = await locationRef.current;
       if (controller.signal.aborted) return;
-      if (!coords) {
+      if (livenessPassed) dispatch({ type: "identified", identity, action });
+      if (!coords && isTabletLocationRequired(identity.schoolUser.settings, company.settings)) {
         endOrFail({ type: "punchUnavailable", message: LOCATION_UNAVAILABLE_MESSAGE });
         return;
       }
-      log("ponche: enviando", action.type);
-      setPunchSending(true);
-      const result = await punchTablet(
-        {
-          type: action.type,
-          schoolUserId: identity.schoolUser.id,
-          sessionId,
-          latitude: coords.latitude,
-          longitude: coords.longitude,
-          schedule: input.schedule,
-        },
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      log("ponche:", result.ok ? result.event.status : `${result.kind} ${result.message}`);
-      if (livenessPassed) finishPunch(result, now);
-      else endRun({ type: "fail" });
+      if (!coords) log("ubicación: sin coordenadas, validación apagada");
+      pendingRef.current = {
+        sessionId,
+        schoolUserId: identity.schoolUser.id,
+        action,
+        schedule: input.schedule,
+        now,
+        coords,
+        livenessPassed,
+      };
+      if (action.requiresReason && livenessPassed) {
+        log("motivo: esperando");
+        abortRef.current = null;
+        return;
+      }
+      await submitPunch(controller);
     },
-    [todayHoliday, endRun, finishPunch],
+    [company, endRun, submitPunch],
   );
 
   const handleLiveOutcome = useCallback(
@@ -451,15 +490,7 @@ export default function TabletPunchView() {
         await waitForCamera();
       };
       if (fromPreview) setHandoff({ stage: "session", frameUri: null });
-      const locationStart = Date.now();
-      locationRef.current = getBestEffortCoordinates(expoLocationApi, LOCATION_TIMEOUT_MS).then(
-        (coords) => {
-          log("ubicación:", coords ? "ok" : "no disponible", `${Date.now() - locationStart} ms`);
-          if (coords || !DEV_COORDINATES) return coords;
-          log("ubicación: respaldo DEV");
-          return DEV_COORDINATES;
-        },
-      );
+      locationRef.current = getTabletCoordinates();
       log("sesión: creando");
       const started = await startLiveCapture(fromPreview ? handoffFromPreview : waitForCamera);
       log("sesión:", started);
@@ -468,6 +499,11 @@ export default function TabletPunchView() {
       if (started === "unavailable" && !controller.signal.aborted) {
         clearHandoff();
         endRun({ type: "unavailable" });
+      }
+      // Compañía sin prueba de vida: aviso fijo, sin gastar intento.
+      if (started === "disabled" && !controller.signal.aborted) {
+        clearHandoff();
+        endRun({ type: "notice", message: LIVENESS_DISABLED_MESSAGE });
       }
       return;
     }
@@ -557,7 +593,7 @@ export default function TabletPunchView() {
     );
   }
 
-  const canReturn = canReturnToIdle(flow);
+  const paneTap = getCameraPaneTap(flow);
   // Captura real en curso (solo __DEV__): misma tarjeta clara del mock, con
   // las filas según la fase y el Cancelar dentro de la tarjeta.
   const liveCapturing = LIVE_FACE_CAPTURE_ENABLED && flow.state === "recognizing";
@@ -565,21 +601,17 @@ export default function TabletPunchView() {
   const handoffStage = getHandoffStage(handoff?.stage ?? null, liveDetector != null);
 
   return (
-    <Pressable
+    <View
       style={[styles.screen, styles.row]}
       onTouchStart={attemptsResetPending ? markActivity : undefined}
-      onPress={handleReset}
-      disabled={!canReturn}
-      accessible={canReturn}
-      accessibilityRole={canReturn ? "button" : undefined}
-      accessibilityLabel={canReturn ? "Volver al inicio" : undefined}
     >
       <TabletCameraPane
         flow={flow}
         session={session}
-        tags={MOCK_BREAK_TAGS}
+        tags={LIVE_FACE_CAPTURE_ENABLED ? (company.breakTags ?? []) : MOCK_BREAK_TAGS}
         countdownKey={countdownKey}
-        onStart={handleStart}
+        onPaneTap={paneTap === "start" ? handleStart : paneTap === "return" ? handleReset : undefined}
+        paneTapIsReturn={paneTap === "return"}
         onCancel={handleCancel}
         onPickReason={handlePickReason}
         onAutoReturn={handleReset}
@@ -625,6 +657,6 @@ export default function TabletPunchView() {
           styles={styles}
         />
       </View>
-    </Pressable>
+    </View>
   );
 }

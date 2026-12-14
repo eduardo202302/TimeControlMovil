@@ -63,6 +63,8 @@ export function mockIdentifyByFace(
           schoolUser: MOCK_SCHOOL_USER,
           userSchedules: MOCK_USER_SCHEDULES,
           punchesToday: TABLET_MOCK_SCENARIOS[MOCK_SCENARIO].punchesToday,
+          permissionsToday: [],
+          openDayEvents: [],
         }
       : null,
     MOCK_FACE_DELAY_MS,

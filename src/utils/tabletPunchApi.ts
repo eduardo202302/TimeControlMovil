@@ -1,7 +1,8 @@
 import axios from "axios";
 import { useSchoolStore } from "../../store/useSchoolStore";
-import type { UserSchedule } from "../../types/typeStore/SchoolStoreType";
-import type { PunchEvent } from "./punchRules";
+import type { TodayHoliday, UserSchedule } from "../../types/typeStore/SchoolStoreType";
+import { buildTodayHoliday, type PunchEvent, type UserDayPermission } from "./punchRules";
+import * as Storage from "./storage";
 import { readTaskrMessage } from "./taskerApi";
 
 export const LIVENESS_SESSION_ERROR = "No se pudo iniciar la verificación facial.";
@@ -68,21 +69,105 @@ export function parseLivenessSessionResponse(body: unknown): CreateLivenessSessi
   };
 }
 
+export interface TabletSessionCredentials {
+  token: string;
+  urlColegio: string;
+}
+
+/**
+ * Token y servidor leídos en el momento de cada llamada: primero el store y,
+ * si falta, SecureStore (misma lectura que Registrar Acceso,
+ * punchinout.tsx `getToken`). Tras cerrar sesión y volver a entrar, el login
+ * guarda el token solo en SecureStore y `store.token` sigue en null hasta
+ * reiniciar la app; leer solo el store dejaba la tableta sin sesión.
+ */
+export async function getTabletSessionCredentials(): Promise<TabletSessionCredentials | null> {
+  try {
+    const state = useSchoolStore.getState();
+    const token = state.token || (await Storage.getItemAsync("token"));
+    const urlColegio = state.urlColegio || (await Storage.getItemAsync("urlColegio"));
+    if (!token || !urlColegio) {
+      console.warn(
+        "[tabletpunch] sin sesión:",
+        `token ${token ? "ok" : "falta"}, servidor ${urlColegio ? "ok" : "falta"}`,
+      );
+      return null;
+    }
+    return { token, urlColegio };
+  } catch {
+    return null;
+  }
+}
+
+const LOG_MESSAGE_MAX = 160;
+
+/** Texto apto para log: sin "Bearer …", sin saltos de línea y recortado. */
+export function sanitizeLogText(value: unknown): string | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const clean = value
+    .replace(/Bearer\s+\S+/gi, "Bearer ***")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean.length > LOG_MESSAGE_MAX ? `${clean.slice(0, LOG_MESSAGE_MAX)}…` : clean;
+}
+
+/**
+ * Una línea con lo que sirve para diagnosticar un fallo de red/servidor:
+ * `error.code` de axios, status HTTP (si hubo respuesta) y el `message` del
+ * cuerpo. Nunca incluye headers, URL ni el cuerpo completo.
+ */
+export function describeRequestError(error: unknown): string {
+  const e = (isRecord(error) ? error : {}) as {
+    code?: unknown;
+    message?: unknown;
+    response?: { status?: unknown; data?: unknown };
+  };
+  const parts = [`code=${typeof e.code === "string" && e.code ? e.code : "—"}`];
+  const status = isRecord(e.response) ? e.response.status : undefined;
+  parts.push(typeof status === "number" ? `HTTP ${status}` : "sin respuesta HTTP");
+  const data = isRecord(e.response) ? e.response.data : undefined;
+  const server = sanitizeLogText(isRecord(data) ? data.message : null);
+  if (server) parts.push(`servidor: "${server}"`);
+  const local = sanitizeLogText(e.message);
+  if (local) parts.push(`error: "${local}"`);
+  return parts.join(" · ");
+}
+
+/** Igual que `describeRequestError` para una respuesta que llegó pero no sirve. */
+export function describeFailedBody(status: unknown, body: unknown): string {
+  const parts = [typeof status === "number" ? `HTTP ${status}` : "HTTP ?"];
+  if (!isRecord(body)) {
+    parts.push("cuerpo no es objeto");
+    return parts.join(" · ");
+  }
+  parts.push(`success=${String(body.success)}`);
+  const server = sanitizeLogText(body.message);
+  if (server) parts.push(`servidor: "${server}"`);
+  return parts.join(" · ");
+}
+
 export async function createLivenessSession(): Promise<CreateLivenessSessionResult> {
-  const { token, urlColegio } = useSchoolStore.getState();
-  if (!token || !urlColegio) return failure(null);
+  const session = await getTabletSessionCredentials();
+  if (!session) return failure(null);
   try {
     const response = await axios.post(
-      `${urlColegio}/punches/liveness/session`,
+      `${session.urlColegio}/punches/liveness/session`,
       {},
       {
-        headers: { Authorization: `Bearer ${token}`, platform: "App" },
+        headers: { Authorization: `Bearer ${session.token}`, platform: "App" },
         timeout: LIVENESS_SESSION_TIMEOUT_MS,
       },
     );
-    return parseLivenessSessionResponse(response.data);
+    const result = parseLivenessSessionResponse(response.data);
+    if (!result.ok) {
+      console.warn(
+        "[tabletpunch] createLivenessSession:",
+        describeFailedBody(response.status, response.data),
+      );
+    }
+    return result;
   } catch (error: any) {
-    console.warn("createLivenessSession:", error?.message ?? "error desconocido");
+    console.warn("[tabletpunch] createLivenessSession:", describeRequestError(error));
     return failure(error?.response?.data?.message);
   }
 }
@@ -95,20 +180,24 @@ export interface TabletSchoolUser {
   photourl: string | null;
   isActive: boolean;
   settings?: Record<string, unknown>;
+  punchOpen?: boolean;
+  dateOpen?: string | null;
 }
 
 export interface TabletIdentifyResponse {
   schoolUser: TabletSchoolUser;
   userSchedules: UserSchedule[];
   punchesToday: PunchEvent[];
+  permissionsToday: UserDayPermission[];
+  openDayEvents: PunchEvent[];
 }
 
 export interface TabletPunchRequest {
   type: string;
   schoolUserId: number;
   sessionId: string;
-  latitude: number;
-  longitude: number;
+  latitude?: number;
+  longitude?: number;
   schedule: unknown;
   tagId?: number;
 }
@@ -187,6 +276,8 @@ export function parseIdentifyResponse(body: unknown): IdentifyByLivenessResult {
       schoolUser: schoolUser as unknown as TabletSchoolUser,
       userSchedules: Array.isArray(data.userSchedules) ? data.userSchedules : [],
       punchesToday: Array.isArray(data.punchesToday) ? data.punchesToday : [],
+      permissionsToday: Array.isArray(data.permissionsToday) ? data.permissionsToday : [],
+      openDayEvents: Array.isArray(data.openDayEvents) ? data.openDayEvents : [],
     },
     referenceImageBase64: isText(data.referenceImageBase64) ? data.referenceImageBase64 : null,
     livenessPassed: data.livenessPassed !== false,
@@ -223,20 +314,38 @@ export function parsePunchResponse(body: unknown): PunchTabletResult {
   };
 }
 
+export interface ChooseSchoolSnapshot {
+  settings: Record<string, unknown> | null;
+  holiday: TodayHoliday | null;
+}
+
+export function readChooseSchoolSnapshot(body: unknown): ChooseSchoolSnapshot | null {
+  if (!isRecord(body) || body.success !== true) return null;
+  const school = isRecord(body.data) && isRecord(body.data.school) ? body.data.school : body.school;
+  return {
+    settings: isRecord(school) && isRecord(school.settings) ? school.settings : null,
+    holiday: buildTodayHoliday(body.data),
+  };
+}
+
 export function toImageDataUri(base64: string): string {
   const mime = base64.startsWith("iVBOR") ? "image/png" : "image/jpeg";
   return `data:${mime};base64,${base64}`;
 }
 
-async function postTablet(path: string, body: object, signal?: AbortSignal): Promise<unknown> {
-  const { token, urlColegio } = useSchoolStore.getState();
-  if (!token || !urlColegio) throw new Error("sin sesión");
-  const response = await axios.post(`${urlColegio}${path}`, body, {
-    headers: { Authorization: `Bearer ${token}`, platform: "App" },
+async function postTablet(
+  path: string,
+  body: object,
+  signal?: AbortSignal,
+): Promise<{ status: unknown; data: unknown }> {
+  const session = await getTabletSessionCredentials();
+  if (!session) throw new Error("sin sesión");
+  const response = await axios.post(`${session.urlColegio}${path}`, body, {
+    headers: { Authorization: `Bearer ${session.token}`, platform: "App" },
     timeout: TABLET_REQUEST_TIMEOUT_MS,
     signal,
   });
-  return response.data;
+  return { status: response.status, data: response.data };
 }
 
 export async function identifyByLiveness(
@@ -244,9 +353,17 @@ export async function identifyByLiveness(
   signal?: AbortSignal,
 ): Promise<IdentifyByLivenessResult> {
   try {
-    return parseIdentifyResponse(await postTablet("/punches/admin/user/photo", { sessionId }, signal));
+    const response = await postTablet("/punches/admin/user/photo", { sessionId }, signal);
+    const result = parseIdentifyResponse(response.data);
+    if (!result.ok && result.kind === "unavailable") {
+      console.warn(
+        "[tabletpunch] identifyByLiveness:",
+        describeFailedBody(response.status, response.data),
+      );
+    }
+    return result;
   } catch (error: any) {
-    console.warn("[tabletpunch] identifyByLiveness:", error?.message ?? "error desconocido");
+    console.warn("[tabletpunch] identifyByLiveness:", describeRequestError(error));
     return {
       ok: false,
       kind: "unavailable",
@@ -260,9 +377,14 @@ export async function punchTablet(
   signal?: AbortSignal,
 ): Promise<PunchTabletResult> {
   try {
-    return parsePunchResponse(await postTablet("/punches/tablet", payload, signal));
+    const response = await postTablet("/punches/tablet", payload, signal);
+    const result = parsePunchResponse(response.data);
+    if (!result.ok && result.kind === "unavailable") {
+      console.warn("[tabletpunch] punchTablet:", describeFailedBody(response.status, response.data));
+    }
+    return result;
   } catch (error: any) {
-    console.warn("[tabletpunch] punchTablet:", error?.message ?? "error desconocido");
+    console.warn("[tabletpunch] punchTablet:", describeRequestError(error));
     return {
       ok: false,
       kind: "unavailable",

@@ -14,18 +14,21 @@ import {
 } from "../../constants/tabletPunchMockData";
 import type { TabletIdentifyResponse } from "../tabletPunchApi";
 import { getVisiblePunchCategories } from "../punchActionRules";
+import { isBreakVisible } from "../punchRules";
 import {
   ATTEMPTS_RESET_SECONDS,
   AUTO_RETURN_SECONDS,
   BLOCKED_MESSAGE,
-  BREAK_NOT_AVAILABLE_MESSAGE,
+  BREAK_TAGS_UNAVAILABLE_MESSAGE,
   buildTabletPunchInput,
   CAMERA_RELEASE_MS,
   CAMERA_RELEASE_NOT_READY_MS,
   canReturnToIdle,
   canStartRecognition,
   classifyLivenessError,
+  describeNoTabletAction,
   formatAttempt,
+  formatOpenDayMessage,
   formatPersonMeta,
   formatRDClock,
   formatRDLongDate,
@@ -38,15 +41,20 @@ import {
   getCapturePhase,
   getCaptureSteps,
   getCameraAccess,
+  getCameraPaneTap,
   getCameraWaitMs,
   getIdleBand,
   getPreviewReleaseMs,
+  getReasonRows,
   getDisplayStatus,
   getInitials,
+  getSessionCompanySettings,
   getStatusTint,
+  getTabletOpenDay,
   getTabletHistory,
   getTabletPunchDetail,
   getTabletPunchLayout,
+  getValidTabletPosition,
   hasFailedAttempt,
   IDLE_BAND_OPEN_PREVIEW,
   IDLE_BAND_PREVIEW,
@@ -57,10 +65,15 @@ import {
   isPreparingCamera,
   INITIAL_TABLET_PUNCH_MACHINE,
   isBreakStartType,
+  isTabletLocationRequired,
+  isLivenessDisabledMessage,
   isVerificationUnavailable,
+  LIVENESS_DISABLED_MESSAGE,
   LOCATION_UNAVAILABLE_MESSAGE,
   parseDevCoordinates,
+  planTabletLocation,
   MAX_FACE_ATTEMPTS,
+  needsBreakTagsLoad,
   NO_ACTION_MESSAGE,
   PREPARING_CAMERA_MESSAGE,
   PREVIEW_IDLE_SECONDS,
@@ -68,7 +81,17 @@ import {
   reduceTabletPunch,
   resolveIdleTap,
   resolveTabletAction,
+  resolveTabletCoordinates,
+  resolveTabletPunchedAt,
+  RETURN_BAND_SUBTITLE,
   ROTATE_TABLET_MESSAGE,
+  selectBreakTags,
+  shouldRefreshTabletCompany,
+  shouldRequestTabletLocationPermission,
+  TABLET_COMPANY_REFRESH_MS,
+  TABLET_POSITION_MAX_AGE_MS,
+  TABLET_POSITION_REFRESH_MS,
+  TABLET_POSITION_RETRY_MS,
   TABLET_CAPTURE_STEPS,
   TABLET_MIN_SIDE,
   UNAVAILABLE_MESSAGE,
@@ -195,6 +218,7 @@ const scenarioInput = (id: TabletMockScenarioId) => {
     now: new Date(scenario.nowRD),
     userSchedules: MOCK_USER_SCHEDULES,
     punchesToday: scenario.punchesToday,
+    permissions: [],
     companySettings: scenario.companySettings,
     userSettings: MOCK_USER_SETTINGS,
     holiday: null,
@@ -220,6 +244,41 @@ describe("resolveTabletAction (escenarios del mock)", () => {
 
   it("sin-accion → null", () => {
     expect(actionOf("sin-accion")).toBeNull();
+  });
+
+  it("describeNoTabletAction: una línea con jornada, flags, ventanas y permisos", () => {
+    const input = scenarioInput("sin-accion");
+    const line = describeNoTabletAction({
+      ...input,
+      applyLunch: true,
+      applyBreak: false,
+      permissions: [
+        { fromTime: "08:00:00", toTime: "10:00:00" } as (typeof input.permissions)[number],
+      ],
+    });
+    expect(line).not.toContain("\n");
+    expect(line).toContain("jornada no activa");
+    expect(line).toContain("flujo: Jornada");
+    expect(line).toContain("isApplyLunch: sí");
+    expect(line).toContain("isApplyBreak: no");
+    expect(line).toMatch(/Break ventanas \(min\): entrada\+\d+ almuerzo−\d+ tras almuerzo\+\d+ salida−\d+ enfriamiento \d+/);
+    expect(line).toContain("Break en ventana: ");
+    expect(line).toContain("permisos: 1 (08:00–10:00)");
+  });
+
+  it("describeNoTabletAction: jornada activa, sin horario, feriado y sin permisos", () => {
+    const input = scenarioInput("inicio-break");
+    const line = describeNoTabletAction({
+      ...input,
+      schedule: null,
+      holiday: { id: 1, name: "Feriado", holidayDate: "2026-12-25", working: false },
+      permissions: [],
+    });
+    expect(line).toContain("jornada activa");
+    expect(line).toContain("horario: sin horario hoy");
+    expect(line).toContain("feriado: sí");
+    expect(line).toContain("permisos: 0");
+    expect(line).not.toContain("Feriado");
   });
 
   it("los choques tienen las dos categorías visibles", () => {
@@ -258,11 +317,34 @@ describe("resolveTabletAction (escenarios del mock)", () => {
     });
   });
 
+  it("con un permiso Fuera de Horario vigente el inicio sale como FH", () => {
+    const base = scenarioInput("inicio-jornada");
+    const permissions = [
+      {
+        id: 31,
+        schoolId: 1,
+        schoolUserId: MOCK_SCHOOL_USER.id,
+        permissionDate: "2026-12-09",
+        fromTime: "08:00:00",
+        toTime: "10:00:00",
+        stateTagId: 1,
+        typeTagId: 2,
+        actionTagId: 3,
+        stateTag: { id: 1, name: "Aprobado" },
+        actionTag: { id: 3, name: "Fuera de Horario" },
+      },
+    ];
+    expect(resolveTabletAction({ ...base, permissions, hasBreakTags: true })).toMatchObject({
+      type: "InicioJornadaFH",
+    });
+  });
+
   it("sin settings del usuario no hay Almuerzo ni Break", () => {
     const input = buildTabletPunchInput({
       now: new Date(TABLET_MOCK_SCENARIOS["choque-almuerzo-break"].nowRD),
       userSchedules: MOCK_USER_SCHEDULES,
       punchesToday: TABLET_MOCK_SCENARIOS["choque-almuerzo-break"].punchesToday,
+      permissions: [],
       companySettings: MOCK_COMPANY_SETTINGS,
       userSettings: null,
       holiday: null,
@@ -275,6 +357,8 @@ const IDENTITY: TabletIdentifyResponse = {
   schoolUser: MOCK_SCHOOL_USER,
   userSchedules: MOCK_USER_SCHEDULES,
   punchesToday: [],
+  permissionsToday: [],
+  openDayEvents: [],
 };
 const ACTION: TabletAction = {
   category: "Jornada",
@@ -521,12 +605,21 @@ describe("punchMessage / punchUnavailable (no gastan intento)", () => {
       { type: "start" },
       { type: "identified", identity: IDENTITY, action: REASON_ACTION },
     );
-    const machine = reduceTabletPunch(reason, {
-      type: "punchMessage",
-      message: BREAK_NOT_AVAILABLE_MESSAGE,
-    });
-    expect(machine.flow).toEqual({ state: "idle", attempts: 1, message: BREAK_NOT_AVAILABLE_MESSAGE });
+    const machine = reduceTabletPunch(reason, { type: "punchMessage", message: "x" });
+    expect(machine.flow).toEqual({ state: "idle", attempts: 1, message: "x" });
     expect(canStartRecognition(machine.flow)).toBe(true);
+  });
+
+  it("notice durante la verificación → idle con el mensaje, sin gastar intento", () => {
+    const machine = run({ type: "start" }, { type: "fail" }, { type: "start" }, { type: "notice", message: "x" });
+    expect(machine).toEqual({ flow: { state: "idle", attempts: 1, message: "x" }, session: null });
+  });
+
+  it("notice fuera de lugar no cambia nada", () => {
+    const event = { type: "notice" as const, message: "x" };
+    expect(run(event)).toBe(INITIAL_TABLET_PUNCH_MACHINE);
+    const identified = run({ type: "start" }, { type: "identified", identity: IDENTITY, action: ACTION });
+    expect(reduceTabletPunch(identified, event)).toBe(identified);
   });
 
   it("el mensaje se limpia al volver a empezar", () => {
@@ -556,7 +649,6 @@ describe("punchMessage / punchUnavailable (no gastan intento)", () => {
   });
 
   it("textos y límite del motivo", () => {
-    expect(BREAK_NOT_AVAILABLE_MESSAGE).toBe("El Break todavía no está disponible en la tableta.");
     expect(LOCATION_UNAVAILABLE_MESSAGE).toBe(
       "No se pudo obtener la ubicación de la tableta. Inténtalo de nuevo.",
     );
@@ -943,5 +1035,285 @@ describe("paso de vista previa a detector", () => {
     expect(isPreparingCamera("frozen")).toBe(true);
     expect(isPreparingCamera("detector")).toBe(false);
     expect(isPreparingCamera(null)).toBe(false);
+  });
+});
+
+const OPEN_START = {
+  id: 3,
+  type: "InicioJornada",
+  status: "A Tiempo",
+  createdDate: "2026-12-10T08:00:00-04:00",
+};
+
+const openIdentity = (
+  openDayEvents: TabletIdentifyResponse["openDayEvents"],
+  punchOpen = true,
+): TabletIdentifyResponse => ({
+  ...IDENTITY,
+  schoolUser: { ...MOCK_SCHOOL_USER, punchOpen, dateOpen: "2026-12-10 08:00:00" },
+  openDayEvents,
+});
+
+describe("getTabletOpenDay / formatOpenDayMessage", () => {
+  it("InicioJornada abierto de otro día → su fecha", () => {
+    expect(getTabletOpenDay(openIdentity([OPEN_START]))).toEqual(new Date(OPEN_START.createdDate));
+  });
+
+  it("sin punchOpen, sin eventos o con FinJornada posterior → null", () => {
+    expect(getTabletOpenDay(IDENTITY)).toBeNull();
+    expect(getTabletOpenDay(openIdentity([OPEN_START], false))).toBeNull();
+    expect(getTabletOpenDay(openIdentity([]))).toBeNull();
+    const fin = { ...OPEN_START, id: 4, type: "FinJornada", createdDate: "2026-12-10T17:00:00-04:00" };
+    expect(getTabletOpenDay(openIdentity([OPEN_START, fin]))).toBeNull();
+  });
+
+  it("InicioJornada rechazado no cuenta", () => {
+    expect(getTabletOpenDay(openIdentity([{ ...OPEN_START, status: "Fuera de área" }]))).toBeNull();
+  });
+
+  it("mensaje con DD/MM en RD", () => {
+    expect(formatOpenDayMessage(new Date("2026-12-10T08:00:00-04:00"))).toBe(
+      "Tienes la jornada del 10/12 sin cerrar. Ciérrala desde tu teléfono o comunícate con el administrador.",
+    );
+    expect(formatOpenDayMessage(new Date("2026-12-11T02:00:00Z"))).toContain("del 10/12 ");
+  });
+});
+
+describe("contexto de compañía de la tableta", () => {
+  const at = Date.parse("2026-12-10T10:00:00-04:00");
+
+  it("refresco: sin carga, a los 30 min o al cambiar de día RD", () => {
+    expect(shouldRefreshTabletCompany(null, at)).toBe(true);
+    expect(shouldRefreshTabletCompany(at, at + TABLET_COMPANY_REFRESH_MS - 1)).toBe(false);
+    expect(shouldRefreshTabletCompany(at, at + TABLET_COMPANY_REFRESH_MS)).toBe(true);
+    const late = Date.parse("2026-12-10T23:50:00-04:00");
+    expect(shouldRefreshTabletCompany(late, late + 15 * 60_000)).toBe(true);
+  });
+
+  it("ajustes de la sesión: schoolUsers[0].school, luego user.school, si no null", () => {
+    const settings = { isApplyBreak: true };
+    expect(
+      getSessionCompanySettings({ user: { schoolUsers: [{ school: { settings } }] } } as never),
+    ).toBe(settings);
+    expect(getSessionCompanySettings({ school: { settings } } as never)).toBe(settings);
+    expect(getSessionCompanySettings(null)).toBeNull();
+  });
+
+  const BREAK_SETTINGS = { categoryDefaultIds: { catBreakTypeId: { value: 90 } } };
+
+  it("motivos: categoría catBreakTypeId; sin respuesta se conservan, aunque nunca cargaran", () => {
+    const tags = [
+      { id: 2, name: "Merienda", category: { id: 90 } },
+      { id: 1, name: "Baño", category: { id: 90 } },
+      { id: 3, name: "Otro", category: { id: 7 } },
+    ];
+    expect(selectBreakTags(tags, BREAK_SETTINGS, null)?.map((t) => t.id)).toEqual([1, 2]);
+    expect(selectBreakTags(tags, {}, MOCK_BREAK_TAGS)).toEqual([]);
+    expect(selectBreakTags([], BREAK_SETTINGS, MOCK_BREAK_TAGS)).toBe(MOCK_BREAK_TAGS);
+    expect(selectBreakTags([], BREAK_SETTINGS, null)).toBeNull();
+  });
+
+  it("carga al deducir: solo InicioBreak, motivos nunca cargados y catBreakTypeId configurado", () => {
+    expect(needsBreakTagsLoad(REASON_ACTION, null, BREAK_SETTINGS)).toBe(true);
+    expect(needsBreakTagsLoad(REASON_ACTION, [], BREAK_SETTINGS)).toBe(false);
+    expect(needsBreakTagsLoad(REASON_ACTION, MOCK_BREAK_TAGS, BREAK_SETTINGS)).toBe(false);
+    expect(needsBreakTagsLoad(REASON_ACTION, null, {})).toBe(false);
+    expect(needsBreakTagsLoad(REASON_ACTION, null, null)).toBe(false);
+    expect(needsBreakTagsLoad(ACTION, null, BREAK_SETTINGS)).toBe(false);
+    expect(needsBreakTagsLoad({ ...REASON_ACTION, type: "FinBreak", kind: "fin" }, null, BREAK_SETTINGS)).toBe(
+      false,
+    );
+  });
+
+  it("texto de motivos no disponibles", () => {
+    expect(BREAK_TAGS_UNAVAILABLE_MESSAGE).toBe(
+      "No se pudieron cargar los motivos del Break. Inténtalo de nuevo.",
+    );
+  });
+});
+
+describe("ubicación de la tableta", () => {
+  const coords = { latitude: 18.47, longitude: -69.9 };
+  const dev = { latitude: 1, longitude: 2 };
+  const now = 1_000_000_000;
+
+  it("guardada vigente hasta 30 min", () => {
+    expect(getValidTabletPosition(null, now)).toBeNull();
+    expect(getValidTabletPosition({ coords, at: now - TABLET_POSITION_MAX_AGE_MS + 1 }, now)).toBe(coords);
+    expect(getValidTabletPosition({ coords, at: now - TABLET_POSITION_MAX_AGE_MS }, now)).toBeNull();
+  });
+
+  it("plan al ponchar: guardada > lectura en curso > sin reintento tras fallo > leer", () => {
+    const base = { hasValidSaved: false, inFlight: false, lastFailureAt: null, nowMs: now };
+    expect(planTabletLocation({ ...base, hasValidSaved: true, inFlight: true })).toBe("saved");
+    expect(planTabletLocation({ ...base, inFlight: true, lastFailureAt: now - 1000 })).toBe("join");
+    expect(planTabletLocation(base)).toBe("read");
+    expect(planTabletLocation({ ...base, lastFailureAt: now - 1000 })).toBe("fallback");
+    // Reintento del ponche: solo con MÁS de 60 s desde el último fallo.
+    expect(planTabletLocation({ ...base, lastFailureAt: now - TABLET_POSITION_RETRY_MS })).toBe(
+      "fallback",
+    );
+    expect(planTabletLocation({ ...base, lastFailureAt: now - TABLET_POSITION_RETRY_MS - 1 })).toBe(
+      "read",
+    );
+    expect(planTabletLocation({ ...base, lastFailureAt: now - 10 * 60_000 })).toBe("read");
+    // Con una lectura en curso se espera esa aunque el fallo sea viejo.
+    expect(planTabletLocation({ ...base, inFlight: true, lastFailureAt: now - 5 * 60_000 })).toBe(
+      "join",
+    );
+  });
+
+  it("reintento del ponche: 60 s, distinto del refresco en segundo plano (10 min)", () => {
+    expect(TABLET_POSITION_RETRY_MS).toBe(60_000);
+    expect(TABLET_POSITION_REFRESH_MS).toBe(10 * 60_000);
+  });
+
+  it("lectura nueva primero; DEV solo sin ninguna guardada", () => {
+    expect(resolveTabletCoordinates(coords, null, dev)).toBe(coords);
+    expect(resolveTabletCoordinates(null, null, dev)).toBe(dev);
+    expect(resolveTabletCoordinates(null, { coords, at: 0 }, dev)).toBeNull();
+    expect(resolveTabletCoordinates(null, null, null)).toBeNull();
+  });
+
+  it("permiso: solo se pide si nunca se preguntó", () => {
+    expect(shouldRequestTabletLocationPermission({ status: "undetermined" })).toBe(true);
+    expect(shouldRequestTabletLocationPermission({ status: "denied" })).toBe(false);
+    expect(shouldRequestTabletLocationPermission({ status: "granted" })).toBe(false);
+  });
+
+  it("isValidLocation: usuario ?? compañía", () => {
+    expect(isTabletLocationRequired({ isValidLocation: false }, { isValidLocation: true })).toBe(false);
+    expect(isTabletLocationRequired({}, { isValidLocation: true })).toBe(true);
+    expect(isTabletLocationRequired(undefined, null)).toBe(false);
+  });
+});
+
+describe("hora del ponche registrado", () => {
+  const sentAt = new Date("2026-12-14T15:00:53.000Z"); // 11:00:53 RD
+
+  it("usa la createdDate del evento (hora RD del servidor), no la de la identificación", () => {
+    const at = resolveTabletPunchedAt({ createdDate: "2026-12-14 11:01:24" }, sentAt);
+    expect(at.toISOString()).toBe("2026-12-14T15:01:24.000Z");
+    expect(formatRDClock(at).time).toBe("11:01:24");
+  });
+
+  it("ISO con zona → tal cual", () => {
+    expect(resolveTabletPunchedAt({ createdDate: "2026-12-14T15:01:24.000Z" }, sentAt).toISOString()).toBe(
+      "2026-12-14T15:01:24.000Z",
+    );
+  });
+
+  it.each([
+    ["sin createdDate", {}],
+    ["vacía", { createdDate: "  " }],
+    ["solo fecha", { createdDate: "2026-12-14" }],
+    ["no es texto", { createdDate: 123 }],
+    ["inválida", { createdDate: "ayer" }],
+    ["evento null", null],
+  ])("%s → hora local del envío", (_label, event) => {
+    expect(resolveTabletPunchedAt(event, sentAt)).toBe(sentAt);
+  });
+
+  it("el historial y el detalle muestran la hora del servidor", () => {
+    const machine = reduceTabletPunch(
+      { flow: { state: "recognizing", attempts: 0 }, session: null },
+      {
+        type: "identified",
+        identity: {
+          schoolUser: MOCK_SCHOOL_USER,
+          userSchedules: [],
+          punchesToday: [],
+          permissionsToday: [],
+          openDayEvents: [],
+        } as unknown as TabletIdentifyResponse,
+        action: { category: "Break", kind: "fin", type: "FinBreak", label: "Fin Break", requiresReason: false },
+      },
+    );
+    const punchedAt = resolveTabletPunchedAt({ createdDate: "2026-12-14 11:01:24" }, sentAt);
+    const done = reduceTabletPunch(machine, { type: "punched", result: { status: "A Tiempo", punchedAt } });
+    expect(done.session?.result?.punchedAt).toBe(punchedAt);
+    expect(getTabletHistory(done.session!)[0]).toMatchObject({ isNew: true, time: "11:01:24 a. m." });
+  });
+});
+
+describe("volver al inicio: solo el panel izquierdo", () => {
+  it("idle arranca; registrado/sin acción/bloqueado vuelven; lo demás nada", () => {
+    expect(getCameraPaneTap(idle)).toBe("start");
+    expect(getCameraPaneTap(idleFailed)).toBe("start");
+    expect(getCameraPaneTap(registered)).toBe("return");
+    expect(getCameraPaneTap({ state: "noAction", attempts: 0 })).toBe("return");
+    expect(getCameraPaneTap(blocked)).toBe("return");
+    expect(getCameraPaneTap(recognizing)).toBeNull();
+    expect(getCameraPaneTap({ state: "reason", attempts: 0 })).toBeNull();
+  });
+
+  it("la banda dice dónde tocar", () => {
+    expect(RETURN_BAND_SUBTITLE).toBe("Toca la imagen para volver al inicio");
+  });
+});
+
+describe("selector de motivos", () => {
+  it.each([
+    [0, []],
+    [1, [[1]]],
+    [4, [[1, 2], [3, 4]]],
+    [5, [[1, 2], [3, 4], [5]]],
+  ])("%i motivos → filas de dos", (n, rows) => {
+    expect(getReasonRows(Array.from({ length: n }, (_, i) => i + 1))).toEqual(rows);
+  });
+});
+
+describe("prueba de vida deshabilitada", () => {
+  it.each([
+    "La prueba de vida no está habilitada para esta compañía",
+    "La prueba de vida no está habilitada para esta compañía.",
+    "  la PRUEBA de vida no esta  habilitada para esta compania ",
+  ])("%s → deshabilitada", (message) => {
+    expect(isLivenessDisabledMessage(message)).toBe(true);
+  });
+
+  it.each([null, undefined, 42, "", "No se pudo iniciar la verificación facial.", "Network Error"])(
+    "%s → no",
+    (message) => {
+      expect(isLivenessDisabledMessage(message)).toBe(false);
+    },
+  );
+
+  it("aviso sin gastar intento (notice → idle con el mensaje)", () => {
+    const next = reduceTabletPunch(
+      { flow: { state: "recognizing", attempts: 1 }, session: null },
+      { type: "notice", message: LIVENESS_DISABLED_MESSAGE },
+    );
+    expect(next.flow).toEqual({ state: "idle", attempts: 1, message: LIVENESS_DISABLED_MESSAGE });
+    expect(LIVENESS_DISABLED_MESSAGE).toBe(
+      "La verificación facial no está disponible en esta compañía. Comunícate con el administrador.",
+    );
+  });
+});
+
+describe("enfriamiento del Break (misma regla que punchinout)", () => {
+  // La tableta y punchinout.tsx usan la misma isBreakVisible (punchRules), que
+  // compara minutos enteros del reloj RD: con 1 min de espera, un Fin Break a
+  // las 11:02:46 deja iniciar otro desde las 11:03:00.
+  const cfg = {
+    startAfterEntry: 0,
+    endBeforeLunch: 0,
+    startAfterLunch: 0,
+    endBeforeExit: 0,
+    cooldownAfterBreak: 1,
+  };
+  const punches = [
+    { id: 1, type: "InicioJornada", status: "A Tiempo", createdDate: "2026-12-14 08:00:00" },
+    { id: 2, type: "InicioBreak", status: "A Tiempo", createdDate: "2026-12-14 11:00:10" },
+    { id: 3, type: "FinBreak", status: "A Tiempo", createdDate: "2026-12-14 11:02:46" },
+  ];
+  const rd = (time: string) => new Date(`2026-12-14T${time}-04:00`);
+
+  it.each([
+    ["11:02:59", false],
+    ["11:03:00", true],
+    ["11:03:20", true],
+  ])("%s → %s", (time, visible) => {
+    expect(isBreakVisible(punches, rd(time), null, cfg)).toBe(visible);
   });
 });

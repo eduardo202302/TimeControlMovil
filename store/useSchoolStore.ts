@@ -104,6 +104,7 @@ export const useSchoolStore = create<SchoolStore>((set) => ({
   taskerClients: [],
   taskerReportClientName: null,
   reportPosition: null,
+  tabletPosition: null,
   lastJornadaCheck: null,
 
   // ─── Acciones existentes (sin cambios) ──────────────────────────────────────
@@ -134,6 +135,7 @@ export const useSchoolStore = create<SchoolStore>((set) => ({
       taskerClients: [],
       taskerReportClientName: null,
       reportPosition: null,
+      tabletPosition: null,
       lastJornadaCheck: null,
     }),
 
@@ -157,6 +159,7 @@ export const useSchoolStore = create<SchoolStore>((set) => ({
       taskerClients: [],
       taskerReportClientName: null,
       reportPosition: null,
+      tabletPosition: null,
       lastJornadaCheck: null,
     }),
 
@@ -187,6 +190,7 @@ export const useSchoolStore = create<SchoolStore>((set) => ({
     set({ taskerConfig: config, taskerClients: clients, reportPosition: null, lastJornadaCheck: null }),
   setTaskerReportClientName: (taskerReportClientName) => set({ taskerReportClientName }),
   setReportPosition: (reportPosition) => set({ reportPosition }),
+  setTabletPosition: (tabletPosition) => set({ tabletPosition }),
   setLastJornadaCheck: (lastJornadaCheck) => set({ lastJornadaCheck }),
 
   // ─── Última compañía — fuera de clear()/logout() a propósito ────────────────

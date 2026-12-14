@@ -1,7 +1,11 @@
 import React, { useCallback, useRef, useState } from "react";
 import { StyleSheet } from "react-native";
 import { createLivenessSession } from "../../utils/tabletPunchApi";
-import { classifyLivenessError, type LivenessErrorEvent } from "../../utils/tabletPunchRules";
+import {
+  classifyLivenessError,
+  isLivenessDisabledMessage,
+  type LivenessErrorEvent,
+} from "../../utils/tabletPunchRules";
 
 /**
  * Captura real con el detector de Amplify embebido en el panel de cámara.
@@ -11,8 +15,12 @@ export const LIVE_FACE_CAPTURE_ENABLED = __DEV__;
 
 type LivenessModule = typeof import("expo-face-liveness-for-aws-amplify");
 
-/** "unavailable": no se pudo crear la sesión, importar el módulo o pasar credenciales. */
-export type LiveCaptureStart = "started" | "unavailable" | "stale";
+/**
+ * "unavailable": no se pudo crear la sesión, importar el módulo o pasar
+ * credenciales. "disabled": el servidor dice que la compañía no tiene
+ * habilitada la prueba de vida (no es un fallo de conexión).
+ */
+export type LiveCaptureStart = "started" | "unavailable" | "disabled" | "stale";
 /** "complete" con su sessionId o el evento del reductor según el `code` del onError nativo. */
 export type LiveCaptureOutcome = { kind: "complete"; sessionId: string } | LivenessErrorEvent;
 
@@ -65,6 +73,10 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
         tabletLog("sesión:", session.ok ? "ok" : "falló", `${Date.now() - sessionStart} ms`);
         if (!isCurrent()) return "stale";
         if (!session.ok) {
+          if (isLivenessDisabledMessage(session.message)) {
+            tabletLog("prueba de vida no habilitada en la compañía");
+            return "disabled";
+          }
           tabletLog("no disponible (sesión):", session.message);
           return "unavailable";
         }
@@ -87,7 +99,11 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
         return "started";
       } catch (error: any) {
         if (!isCurrent()) return "stale";
-        tabletLog("no disponible (captura):", error?.message ?? "error desconocido");
+        tabletLog(
+          "no disponible (captura):",
+          `code=${error?.code ?? "—"}`,
+          error?.message ?? "error desconocido",
+        );
         return "unavailable";
       }
     },

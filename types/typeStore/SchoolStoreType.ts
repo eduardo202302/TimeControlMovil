@@ -338,6 +338,11 @@ export interface ReportPosition {
   at: number | null;
 }
 
+export interface TabletPosition {
+  coords: { latitude: number; longitude: number };
+  at: number;
+}
+
 export interface LastJornadaCheck {
   open: boolean;
   at: number;
@@ -393,6 +398,7 @@ export interface SchoolStore {
   // en /reportfault. Solo en memoria; null = sin formulario montado.
   taskerReportClientName: string | null;
   reportPosition: ReportPosition | null;
+  tabletPosition: TabletPosition | null;
   lastJornadaCheck: LastJornadaCheck | null;
 
   // Acciones existentes
@@ -414,6 +420,7 @@ export interface SchoolStore {
   setTaskerSession: (session: TaskerSession) => void;
   setTaskerReportClientName: (name: string | null) => void;
   setReportPosition: (position: ReportPosition | null) => void;
+  setTabletPosition: (position: TabletPosition | null) => void;
   setLastJornadaCheck: (check: LastJornadaCheck | null) => void;
   /** Actualiza el store y la persiste en SecureStore. */
   setLastCompany: (lastCompany: LastCompany) => Promise<void>;
