@@ -71,6 +71,20 @@ const REASON_BUTTON_PADDING_X = 12;
 const REASON_GRID_GAP = 12;
 const REASON_BUTTON_BORDER = 1;
 
+// Registrado compacto (panel derecho): tarjeta "Hora del ponche" y celdas
+// Tipo/Estado/Motivo/Tardanza más bajas, para dejarle alto al historial.
+const PUNCH_CARD_PADDING_Y = 10;
+const PUNCH_CARD_GAP = 14;
+const PUNCH_ICON_SIZE = 42;
+const PUNCH_INFO_GAP = 2;
+const PUNCH_TIME_FONT = 32;
+const PUNCH_PERIOD_FONT = 15;
+const GRID_CELL_PADDING_X = 10;
+const GRID_CELL_PADDING_Y = 6;
+const GRID_CELL_GAP_X = 6;
+const GRID_CELL_GAP_Y = 2;
+const CELL_PILL_PADDING_Y = 2;
+
 /**
  * Caja común de cada celda de la grilla de motivos (botón y hueco de la fila
  * impar). Con `flex: 1` Yoga reparte el espacio DESPUÉS de sumar relleno y
@@ -403,16 +417,16 @@ export function createTabletPunchStyles(
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
-      gap: scale(18),
+      gap: scale(PUNCH_CARD_GAP),
       paddingHorizontal: scale(22),
-      paddingVertical: verticalScale(16),
+      paddingVertical: verticalScale(PUNCH_CARD_PADDING_Y),
       borderRadius: RADIUS_XL,
       backgroundColor: SUCCESS_COLOR,
       ...SHADOW_MD,
     },
     punchIcon: {
-      width: scale(54),
-      height: scale(54),
+      width: scale(PUNCH_ICON_SIZE),
+      height: scale(PUNCH_ICON_SIZE),
       borderRadius: RADIUS_PILL,
       borderWidth: 2,
       borderColor: HEADER_BUTTON_ACTIVE_BACKGROUND,
@@ -420,7 +434,7 @@ export function createTabletPunchStyles(
       justifyContent: "center",
       backgroundColor: HEADER_BUTTON_BACKGROUND,
     },
-    punchInfo: { alignItems: "center", gap: verticalScale(4) },
+    punchInfo: { alignItems: "center", gap: verticalScale(PUNCH_INFO_GAP) },
     punchLabel: {
       fontSize: font(13),
       fontWeight: "500",
@@ -428,15 +442,24 @@ export function createTabletPunchStyles(
       textTransform: "uppercase",
       color: SUCCESS_TINT_BACKGROUND,
     },
-    punchTime: { fontSize: font(40), fontWeight: "700", color: HEADER_TEXT },
-    punchPeriod: { fontSize: font(17), fontWeight: "500", color: SUCCESS_TINT_BACKGROUND },
+    punchTime: { fontSize: font(PUNCH_TIME_FONT), fontWeight: "700", color: HEADER_TEXT },
+    punchPeriod: {
+      fontSize: font(PUNCH_PERIOD_FONT),
+      fontWeight: "500",
+      color: SUCCESS_TINT_BACKGROUND,
+    },
     punchDate: { fontSize: font(14), color: SUCCESS_TINT_50 },
     grid: { flexDirection: "row", gap: scale(10) },
+    // Etiqueta y valor en una línea; si no caben, el valor baja a la siguiente.
     gridCell: {
       flex: 1,
-      gap: verticalScale(6),
-      paddingHorizontal: scale(12),
-      paddingVertical: verticalScale(10),
+      flexDirection: "row",
+      flexWrap: "wrap",
+      alignItems: "center",
+      columnGap: scale(GRID_CELL_GAP_X),
+      rowGap: verticalScale(GRID_CELL_GAP_Y),
+      paddingHorizontal: scale(GRID_CELL_PADDING_X),
+      paddingVertical: verticalScale(GRID_CELL_PADDING_Y),
       borderRadius: RADIUS_LG,
       borderWidth: 1,
       borderColor: CARD_BORDER_V2,
@@ -444,9 +467,9 @@ export function createTabletPunchStyles(
     },
     gridLabel: { fontSize: font(13), color: TEXT_MUTED },
     cellPill: {
-      alignSelf: "flex-start",
+      alignSelf: "center",
       paddingHorizontal: scale(10),
-      paddingVertical: verticalScale(4),
+      paddingVertical: verticalScale(CELL_PILL_PADDING_Y),
       borderRadius: RADIUS_PILL,
     },
     cellPillBlue: { backgroundColor: PRIMARY_TINT_BACKGROUND },
