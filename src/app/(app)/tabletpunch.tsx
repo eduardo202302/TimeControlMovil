@@ -1,23 +1,20 @@
 import { useKeepAwake } from "expo-keep-awake";
 import { useFocusEffect } from "expo-router";
-import * as ScreenOrientation from "expo-screen-orientation";
 import React, { useCallback } from "react";
-import { useWindowDimensions } from "react-native";
 import TabletPunchView from "../../components/tabletpunch/TabletPunchView";
-import { isTabletScreen } from "../../utils/tabletPunchRules";
+import { DEVICE_ORIENTATION_LOCK, requestOrientation } from "../../utils/appOrientation";
+import { getTabletPunchOrientation } from "../../utils/tabletPunchRules";
+
+const KIOSK_ORIENTATION = getTabletPunchOrientation(DEVICE_ORIENTATION_LOCK);
 
 export default function TabletPunchScreen() {
   useKeepAwake();
-  const { width, height } = useWindowDimensions();
-  const lockOrientation = isTabletScreen(width, height);
   useFocusEffect(
     useCallback(() => {
-      if (!lockOrientation) return;
-      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE_RIGHT).catch(() => {});
-      return () => {
-        ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-      };
-    }, [lockOrientation]),
+      if (!KIOSK_ORIENTATION) return;
+      requestOrientation(KIOSK_ORIENTATION, "tabletpunch: foco");
+      return () => requestOrientation(DEVICE_ORIENTATION_LOCK, "tabletpunch: salida");
+    }, []),
   );
   return <TabletPunchView />;
 }

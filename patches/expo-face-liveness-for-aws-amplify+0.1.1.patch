@@ -1,14 +1,28 @@
+diff --git a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorModule.kt b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorModule.kt
+index 6acba67..4abad20 100644
+--- a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorModule.kt
++++ b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorModule.kt
+@@ -43,7 +43,7 @@ class FaceLivenessDetectorModule : Module() {
+         view.challengeOptions = value
+       }
+ 
+-      Events("onAnalysisComplete", "onError")
++      Events("onAnalysisComplete", "onError", "onRotationChecked")
+     }
+   }
+ }
 diff --git a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
-index b603f84..6c86411 100644
+index b603f84..364b727 100644
 --- a/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
 +++ b/node_modules/expo-face-liveness-for-aws-amplify/android/src/main/java/expo/modules/faceliveness/FaceLivenessDetectorView.kt
-@@ -1,13 +1,28 @@
+@@ -1,13 +1,31 @@
  package expo.modules.faceliveness
  
 +import android.app.Activity
  import android.content.Context
 +import android.content.ContextWrapper
  import android.util.Log
++import android.view.Surface
  import android.view.View
 +import android.view.WindowManager
 +import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,8 +33,10 @@ index b603f84..6c86411 100644
 +import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.CompositionLocalProvider
 +import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.LaunchedEffect
  import androidx.compose.runtime.getValue
  import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
  import androidx.compose.ui.platform.ComposeView
 +import androidx.compose.ui.platform.LocalContext
  import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -31,7 +47,7 @@ index b603f84..6c86411 100644
  import com.amplifyframework.ui.liveness.ui.Camera
  import com.amplifyframework.ui.liveness.ui.ChallengeOptions
  import com.amplifyframework.ui.liveness.ui.FaceLivenessDetector
-@@ -24,6 +39,10 @@ class FaceLivenessDetectorExpoView(
+@@ -24,12 +42,17 @@ class FaceLivenessDetectorExpoView(
  
    private val composeView = ComposeView(context)
  
@@ -42,10 +58,38 @@ index b603f84..6c86411 100644
    private val sessionIdState = mutableStateOf<String?>(null)
    private val regionState = mutableStateOf<String?>(null)
    private val disableStartViewState = mutableStateOf(false)
-@@ -130,8 +149,15 @@ class FaceLivenessDetectorExpoView(
+   private val challengeOptionsState = mutableStateOf(ChallengeOptions())
+   private val onAnalysisComplete by EventDispatcher()
+   private val onError by EventDispatcher()
++  private val onRotationChecked by EventDispatcher()
+ 
+   // Tracks window attachment so measurement is skipped while Fabric mounts this
+   // view detached (modal or screen transitions); Compose needs an attached
+@@ -130,8 +153,36 @@ class FaceLivenessDetectorExpoView(
          return@setContent
        }
  
++      // [patch] Amplify encodes the video sent to AWS at a fixed rotation of 0
++      // (natural orientation) while face detection follows the display, so any
++      // other display rotation sends a rotated video. Refuse to start then.
++      val rotationDegrees = remember(currentSessionId) { displayRotationDegrees() }
++      LaunchedEffect(currentSessionId) {
++        onRotationChecked(mapOf("sessionId" to currentSessionId, "rotationDegrees" to rotationDegrees))
++        if (rotationDegrees != 0) {
++          onError(
++            mapOf(
++              "sessionId" to currentSessionId,
++              "message" to "Display rotation $rotationDegrees is not supported.",
++              "code" to "DeviceRotationNotSupported",
++              "rotationDegrees" to rotationDegrees
++            )
++          )
++        }
++      }
++      if (rotationDegrees != 0) {
++        return@setContent
++      }
++
 +      KeepScreenOnAtMaxBrightness(hostActivity)
 +
 +      CompositionLocalProvider(LocalContext provides detectorContext) {
@@ -59,7 +103,7 @@ index b603f84..6c86411 100644
        ) {
          FaceLivenessDetector(
            sessionId = currentSessionId,
-@@ -161,6 +187,7 @@ class FaceLivenessDetectorExpoView(
+@@ -161,6 +212,7 @@ class FaceLivenessDetectorExpoView(
            }
          )
        }
@@ -67,7 +111,28 @@ index b603f84..6c86411 100644
      }
    }
  
-@@ -236,3 +263,90 @@ class FaceLivenessDetectorExpoView(
+@@ -223,6 +275,20 @@ class FaceLivenessDetectorExpoView(
+     super.onDetachedFromWindow()
+   }
+ 
++  // [patch] Rotation of the display that shows this view, in degrees.
++  @Suppress("DEPRECATION")
++  private fun displayRotationDegrees(): Int {
++    val rotation = composeView.display?.rotation
++      ?: hostActivity?.windowManager?.defaultDisplay?.rotation
++      ?: Surface.ROTATION_0
++    return when (rotation) {
++      Surface.ROTATION_90 -> 90
++      Surface.ROTATION_180 -> 180
++      Surface.ROTATION_270 -> 270
++      else -> 0
++    }
++  }
++
+   private val measureAndLayout = Runnable {
+     if (!hasAttachedToWindow || width <= 0 || height <= 0) {
+       return@Runnable
+@@ -236,3 +302,90 @@ class FaceLivenessDetectorExpoView(
    }
  
  }
@@ -158,3 +223,53 @@ index b603f84..6c86411 100644
 +    )
 +  }
 +}
+diff --git a/node_modules/expo-face-liveness-for-aws-amplify/build/FaceLivenessDetector.types.d.ts b/node_modules/expo-face-liveness-for-aws-amplify/build/FaceLivenessDetector.types.d.ts
+index 6f7a017..ae7b1b8 100644
+--- a/node_modules/expo-face-liveness-for-aws-amplify/build/FaceLivenessDetector.types.d.ts
++++ b/node_modules/expo-face-liveness-for-aws-amplify/build/FaceLivenessDetector.types.d.ts
+@@ -13,6 +13,11 @@ export type FaceLivenessErrorEvent = {
+     message: string;
+     sessionId?: string;
+     recoverySuggestion?: string;
++    rotationDegrees?: number;
++};
++export type RotationCheckedEvent = {
++    sessionId: string;
++    rotationDegrees: number;
+ };
+ export type FaceLivenessDetectorCamera = "front" | "back";
+ export type ChallengeOptions = {
+@@ -27,6 +32,7 @@ export type FaceLivenessDetectorViewProps = ViewProps & {
+     challengeOptions?: ChallengeOptions;
+     onAnalysisComplete?: (event: NativeSyntheticEvent<AnalysisCompleteEvent>) => void;
+     onError?: (event: NativeSyntheticEvent<FaceLivenessErrorEvent>) => void;
++    onRotationChecked?: (event: NativeSyntheticEvent<RotationCheckedEvent>) => void;
+ };
+ export type FaceLivenessDetectorModuleEvents = Record<string, never>;
+ //# sourceMappingURL=FaceLivenessDetector.types.d.ts.map
+\ No newline at end of file
+diff --git a/node_modules/expo-face-liveness-for-aws-amplify/src/FaceLivenessDetector.types.ts b/node_modules/expo-face-liveness-for-aws-amplify/src/FaceLivenessDetector.types.ts
+index 7db4e5f..0867f60 100644
+--- a/node_modules/expo-face-liveness-for-aws-amplify/src/FaceLivenessDetector.types.ts
++++ b/node_modules/expo-face-liveness-for-aws-amplify/src/FaceLivenessDetector.types.ts
+@@ -16,6 +16,12 @@ export type FaceLivenessErrorEvent = {
+   message: string;
+   sessionId?: string;
+   recoverySuggestion?: string;
++  rotationDegrees?: number;
++};
++
++export type RotationCheckedEvent = {
++  sessionId: string;
++  rotationDegrees: number;
+ };
+ 
+ export type FaceLivenessDetectorCamera = "front" | "back";
+@@ -35,6 +41,7 @@ export type FaceLivenessDetectorViewProps = ViewProps & {
+     event: NativeSyntheticEvent<AnalysisCompleteEvent>,
+   ) => void;
+   onError?: (event: NativeSyntheticEvent<FaceLivenessErrorEvent>) => void;
++  onRotationChecked?: (event: NativeSyntheticEvent<RotationCheckedEvent>) => void;
+ };
+ 
+ export type FaceLivenessDetectorModuleEvents = Record<string, never>;

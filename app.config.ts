@@ -27,7 +27,7 @@ const config: ExpoConfig = {
   name: "Time Control App",
   slug: "timeControlMovil",
   version,
-  orientation: "portrait",
+  orientation: "default",
   icon: "./assets/images/logos/logo2.png",
   scheme: "timecontrolapp",
   userInterfaceStyle: "automatic",
@@ -95,6 +95,7 @@ const config: ExpoConfig = {
     "./plugins/withPluginManagementRepos",
     // Textos en español del detector de Amplify (res/values/strings.xml).
     "./plugins/withLivenessStrings",
+    "./plugins/withWindowCompatProperties",
     ["expo-face-liveness-for-aws-amplify", { cameraPermission }],
     // Vista previa en vivo en la espera de tabletpunch: sin
     // audio ni escáner de códigos (evita ML Kit en el build).

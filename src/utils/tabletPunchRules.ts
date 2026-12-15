@@ -107,6 +107,17 @@ export function isTabletScreen(width: number, height: number): boolean {
   return Math.min(width, height) >= TABLET_MIN_SIDE;
 }
 
+export type AppOrientationLock = "portrait" | "unlocked";
+export type OrientationRequest = AppOrientationLock | "landscape";
+
+export function getAppOrientationLock(width: number, height: number): AppOrientationLock {
+  return isTabletScreen(width, height) ? "unlocked" : "portrait";
+}
+
+export function getTabletPunchOrientation(deviceLock: AppOrientationLock): OrientationRequest | null {
+  return deviceLock === "unlocked" ? "landscape" : null;
+}
+
 export function getTabletPunchLayout(width: number, height: number): TabletPunchLayout {
   if (!isTabletScreen(width, height)) return "unsupported";
   return width > height ? "landscape" : "rotate";
@@ -327,7 +338,11 @@ export function getCaptureSteps(
 }
 
 /** Evento del reductor que corresponde a un fin de captura sin reconocimiento. */
-export type LivenessErrorEvent = "cancel" | "fail" | "unavailable";
+export type LivenessErrorEvent = "cancel" | "fail" | "unavailable" | "rotation";
+
+export const ROTATION_NOT_SUPPORTED_CODE = "DeviceRotationNotSupported";
+export const ROTATION_NOT_SUPPORTED_MESSAGE =
+  "No se pudo iniciar la verificación. Comunícate con el administrador.";
 
 /** El usuario tocó la X del detector. */
 const LIVENESS_CANCEL_CODES = new Set(["UserCancelledException"]);
@@ -353,6 +368,7 @@ export function classifyLivenessError(code: string | number | undefined): Livene
   const key = String(code ?? "");
   if (LIVENESS_CANCEL_CODES.has(key)) return "cancel";
   if (LIVENESS_ATTEMPT_CODES.has(key)) return "fail";
+  if (key === ROTATION_NOT_SUPPORTED_CODE) return "rotation";
   return "unavailable";
 }
 
@@ -572,10 +588,6 @@ export function needsBreakTagsLoad(
     breakTags === null &&
     getBreakTagCategoryId(settings) !== undefined
   );
-}
-
-export function shouldRequestTabletLocationPermission(permission: { status: string }): boolean {
-  return permission.status === "undetermined";
 }
 
 export type TabletPermissionKind = "camera" | "location";

@@ -125,9 +125,11 @@ export function useTabletLiveCapture(onOutcome: (outcome: LiveCaptureOutcome) =>
         if (__DEV__) tabletLog("sessionId:", capture.sessionId);
         finish(capture.runId, { kind: "complete", sessionId: capture.sessionId });
       }}
+      onRotationChecked={(event) => tabletLog("rotación al montar el detector:", event.nativeEvent.rotationDegrees)}
       onError={(event) => {
         const outcome = classifyLivenessError(event.nativeEvent.code);
-        tabletLog("detector onError:", event.nativeEvent.code ?? "sin código", "→", outcome);
+        if (outcome === "rotation") tabletLog("rotación no soportada:", event.nativeEvent.rotationDegrees);
+        else tabletLog("detector onError:", event.nativeEvent.code ?? "sin código", "→", outcome);
         finish(capture.runId, outcome);
       }}
     />

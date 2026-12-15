@@ -8,7 +8,6 @@ import {
   parseDevCoordinates,
   planTabletLocation,
   resolveTabletCoordinates,
-  shouldRequestTabletLocationPermission,
   TABLET_POSITION_REFRESH_MS,
   TABLET_POSITION_RETRY_MS,
 } from "../../utils/tabletPunchRules";
@@ -43,13 +42,6 @@ function readFreshPosition(origin: "foco" | "ciclo" | "ponche"): Promise<PunchCo
     if (freshRead === run) freshRead = null;
   });
   return run;
-}
-
-async function ensureLocationPermission(): Promise<void> {
-  const permission = await expoLocationApi.getForegroundPermissionsAsync().catch(() => null);
-  if (!permission || !shouldRequestTabletLocationPermission(permission)) return;
-  const result = await expoLocationApi.requestForegroundPermissionsAsync().catch(() => null);
-  log("ubicación: permiso solicitado,", result?.status ?? "sin respuesta");
 }
 
 function withFallback(fresh: PunchCoordinates | null): PunchCoordinates | null {
@@ -91,7 +83,7 @@ export function getTabletCoordinates(): Promise<PunchCoordinates | null> {
 export function useTabletPositionRefresh(): void {
   useFocusEffect(
     useCallback(() => {
-      void ensureLocationPermission().then(() => readFreshPosition("foco"));
+      void readFreshPosition("foco");
       const timer = setInterval(() => void readFreshPosition("ciclo"), TABLET_POSITION_REFRESH_MS);
       return () => clearInterval(timer);
     }, []),

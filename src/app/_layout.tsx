@@ -16,6 +16,7 @@ import {
   restoreTaskerSession,
 } from "../utils/taskerSession";
 import { toRDDateString } from "../utils/punchRules";
+import { DEVICE_ORIENTATION_LOCK, requestOrientation } from "../utils/appOrientation";
 import { resolveLandingPath } from "../utils/reportJornada";
 import {
   LAST_COMPANY_STORAGE_KEY,
@@ -25,6 +26,10 @@ import {
 export default function RootLayout() {
   const { setSchool, setUrlColegio, setToken, setMenuResolution } =
     useSchoolStore();
+
+  useEffect(() => {
+    requestOrientation(DEVICE_ORIENTATION_LOCK, "inicio");
+  }, []);
 
   // Guardar si ya hicimos la carga inicial — para distinguirla del logout
   const initialLoadDone = useRef(false);

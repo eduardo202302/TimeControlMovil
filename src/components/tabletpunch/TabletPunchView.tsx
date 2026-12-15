@@ -46,6 +46,7 @@ import {
   resolveTabletAction,
   resolveTabletPunchedAt,
   ROTATE_TABLET_MESSAGE,
+  ROTATION_NOT_SUPPORTED_MESSAGE,
   UNSUPPORTED_DEVICE_MESSAGE,
   type CameraHandoffStage,
   type TabletAction,
@@ -367,7 +368,13 @@ export default function TabletPunchView() {
       }
       log("detector:", outcome);
       abortPending();
-      dispatch(outcome === "fail" ? LIVENESS_FAIL : { type: outcome });
+      dispatch(
+        outcome === "fail"
+          ? LIVENESS_FAIL
+          : outcome === "rotation"
+            ? { type: "notice", message: ROTATION_NOT_SUPPORTED_MESSAGE }
+            : { type: outcome },
+      );
       if (outcome === "unavailable") void refreshPermissions();
     },
     [abortPending, runLiveRecognition, markCameraBusy, clearHandoff, refreshPermissions],

@@ -46,6 +46,10 @@ import {
   getCameraPaneTap,
   getFailedAttemptMessage,
   getMissingTabletPermissions,
+  ROTATION_NOT_SUPPORTED_CODE,
+  ROTATION_NOT_SUPPORTED_MESSAGE,
+  getAppOrientationLock,
+  getTabletPunchOrientation,
   isTabletScreen,
   PERMISSIONS_READ_TIMEOUT_MS,
   shouldPromptLocationOnEnter,
@@ -97,7 +101,6 @@ import {
   ROTATE_TABLET_MESSAGE,
   selectBreakTags,
   shouldRefreshTabletCompany,
-  shouldRequestTabletLocationPermission,
   TABLET_COMPANY_REFRESH_MS,
   TABLET_POSITION_MAX_AGE_MS,
   TABLET_POSITION_REFRESH_MS,
@@ -831,6 +834,22 @@ describe("classifyLivenessError", () => {
     expect(classifyLivenessError("")).toBe("unavailable");
     expect(classifyLivenessError(500)).toBe("unavailable");
   });
+
+  it("rotación de pantalla no soportada → rotation, aviso sin gastar intento", () => {
+    expect(ROTATION_NOT_SUPPORTED_CODE).toBe("DeviceRotationNotSupported");
+    expect(classifyLivenessError("DeviceRotationNotSupported")).toBe("rotation");
+    expect(ROTATION_NOT_SUPPORTED_MESSAGE).toBe(
+      "No se pudo iniciar la verificación. Comunícate con el administrador.",
+    );
+    const machine = reduceTabletPunch(
+      { flow: { state: "recognizing", attempts: 1 }, session: null },
+      { type: "notice", message: ROTATION_NOT_SUPPORTED_MESSAGE },
+    );
+    expect(machine).toEqual({
+      flow: { state: "idle", attempts: 1, message: ROTATION_NOT_SUPPORTED_MESSAGE },
+      session: null,
+    });
+  });
 });
 
 const session = (over: Partial<TabletPunchSession> = {}): TabletPunchSession => ({
@@ -1234,12 +1253,6 @@ describe("ubicación de la tableta", () => {
     expect(resolveTabletCoordinates(null, null, null)).toBeNull();
   });
 
-  it("permiso: solo se pide si nunca se preguntó", () => {
-    expect(shouldRequestTabletLocationPermission({ status: "undetermined" })).toBe(true);
-    expect(shouldRequestTabletLocationPermission({ status: "denied" })).toBe(false);
-    expect(shouldRequestTabletLocationPermission({ status: "granted" })).toBe(false);
-  });
-
   it("isValidLocation: usuario ?? compañía", () => {
     expect(isTabletLocationRequired({ isValidLocation: false }, { isValidLocation: true })).toBe(false);
     expect(isTabletLocationRequired({}, { isValidLocation: true })).toBe(true);
@@ -1527,5 +1540,21 @@ describe("kiosco", () => {
     expect(isTabletScreen(600, 1024)).toBe(true);
     expect(isTabletScreen(915, 412)).toBe(false);
     expect(isTabletScreen(599, 1280)).toBe(false);
+  });
+
+  it("regla de orientación de la app: tableta sin bloqueo, teléfono en vertical", () => {
+    expect(getAppOrientationLock(1280, 800)).toBe("unlocked");
+    expect(getAppOrientationLock(800, 1280)).toBe("unlocked");
+    expect(getAppOrientationLock(600, 960)).toBe("unlocked");
+    expect(getAppOrientationLock(412, 915)).toBe("portrait");
+    expect(getAppOrientationLock(915, 412)).toBe("portrait");
+    expect(getAppOrientationLock(599, 1280)).toBe("portrait");
+  });
+
+  it("/tabletpunch: horizontal solo en tableta; en teléfono no pide nada", () => {
+    expect(getTabletPunchOrientation("unlocked")).toBe("landscape");
+    expect(getTabletPunchOrientation("portrait")).toBeNull();
+    expect(getTabletPunchOrientation(getAppOrientationLock(1280, 800))).toBe("landscape");
+    expect(getTabletPunchOrientation(getAppOrientationLock(412, 915))).toBeNull();
   });
 });
