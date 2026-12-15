@@ -64,11 +64,12 @@ export async function checkOpenJornadaToday(timeoutMs: number): Promise<OpenJorn
  * Pantalla de inicio de la sesión ya armada en el store (login, sesión
  * restaurada, Cambiar Empresa): con la regla y la jornada abierta hoy →
  * Reportar; si no (regla que no aplica, jornada cerrada, red caída o más de
- * LANDING_JORNADA_TIMEOUT_MS) → resolveMobilePath(role.defaultMenu), como
+ * LANDING_JORNADA_TIMEOUT_MS) → resolveMobilePath(role.defaultMenu, initialPath), como
  * siempre. Nunca lanza.
  */
 export async function resolveLandingPath(): Promise<string> {
-  const fallback = resolveMobilePath(useSchoolStore.getState().role?.defaultMenu?.path);
+  const { role, initialPath } = useSchoolStore.getState();
+  const fallback = resolveMobilePath(role?.defaultMenu?.path, initialPath);
   if (!sessionRequiresJornadaForReport() || !userValidatesLocation(useSchoolStore.getState().user)) {
     return fallback;
   }

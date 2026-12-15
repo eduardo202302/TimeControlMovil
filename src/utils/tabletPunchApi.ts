@@ -215,7 +215,7 @@ export type IdentifyByLivenessResult =
 
 export type PunchTabletResult =
   | { ok: true; event: TabletPunchResponse }
-  | { ok: false; kind: "attempt" | "message" | "unavailable"; message: string };
+  | { ok: false; kind: "attempt" | "liveness" | "message" | "unavailable"; message: string };
 
 export const IDENTIFY_ERROR = "No se pudo verificar la identidad.";
 export const PUNCH_ERROR = "No se pudo registrar el ponche.";
@@ -233,14 +233,16 @@ const IDENTIFY_NO_MATCH_MESSAGES = new Set([
   "Usuario no encontrado o inactivo",
 ]);
 
-const PUNCH_FACE_MISMATCH_MESSAGES = new Set([
-  "No se reconoció a la persona. Intente nuevamente.",
-  "No se pudo confirmar que sea una persona presente. Intente nuevamente.",
-]);
+const PUNCH_FACE_MISMATCH_MESSAGE = "No se reconoció a la persona. Intente nuevamente.";
+const PUNCH_LIVENESS_FAILED_MESSAGE =
+  "No se pudo confirmar que sea una persona presente. Intente nuevamente.";
 
-export function classifyPunchFailure(message: unknown): "attempt" | "message" | "unavailable" {
+export function classifyPunchFailure(
+  message: unknown,
+): "attempt" | "liveness" | "message" | "unavailable" {
   if (typeof message !== "string") return "message";
-  if (PUNCH_FACE_MISMATCH_MESSAGES.has(message)) return "attempt";
+  if (message === PUNCH_FACE_MISMATCH_MESSAGE) return "attempt";
+  if (message === PUNCH_LIVENESS_FAILED_MESSAGE) return "liveness";
   return message === PUNCH_SESSION_USED_MESSAGE ? "unavailable" : "message";
 }
 
@@ -300,7 +302,11 @@ export function parsePunchResponse(body: unknown): PunchTabletResult {
     return { ok: false, kind: "unavailable", message: PUNCH_UNAVAILABLE_ERROR };
   }
   if (event.status === "Error de Imagen") {
-    return { ok: false, kind: "attempt", message: readTaskrMessage(body.message, PUNCH_ERROR) };
+    return {
+      ok: false,
+      kind: body.message === PUNCH_LIVENESS_FAILED_MESSAGE ? "liveness" : "attempt",
+      message: readTaskrMessage(body.message, PUNCH_ERROR),
+    };
   }
   if (event.status === "Fuera de área") {
     return { ok: false, kind: "message", message: PUNCH_OUT_OF_AREA_MESSAGE };

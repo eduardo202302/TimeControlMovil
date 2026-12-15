@@ -15,7 +15,7 @@ interface Props {
 }
 
 /**
- * Capa entre la vista previa y el detector (solo __DEV__): el último cuadro de
+ * Capa entre la vista previa y el detector: el último cuadro de
  * la vista previa dentro del óvalo, espejado igual que la vista previa (la foto
  * de la cámara frontal llega sin espejar), con una capa oscura suave. Sin
  * cuadro, un spinner sobre el panel azul: nunca la silueta. El detector se

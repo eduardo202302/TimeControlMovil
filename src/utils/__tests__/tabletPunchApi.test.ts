@@ -357,11 +357,14 @@ describe("parseIdentifyResponse", () => {
 });
 
 describe("classifyPunchFailure", () => {
-  it.each([
-    "No se reconoció a la persona. Intente nuevamente.",
-    "No se pudo confirmar que sea una persona presente. Intente nuevamente.",
-  ])("cara que no coincide → attempt: %s", (message) => {
-    expect(classifyPunchFailure(message)).toBe("attempt");
+  it("cara que no coincide → attempt", () => {
+    expect(classifyPunchFailure("No se reconoció a la persona. Intente nuevamente.")).toBe("attempt");
+  });
+
+  it("prueba de vida fallida → liveness", () => {
+    expect(
+      classifyPunchFailure("No se pudo confirmar que sea una persona presente. Intente nuevamente."),
+    ).toBe("liveness");
   });
 
   it("sessionId ya usado → unavailable", () => {
@@ -396,11 +399,30 @@ describe("parsePunchResponse", () => {
     });
   });
 
-  it("Error de Imagen → attempt con el message", () => {
+  it("Error de Imagen por prueba de vida → liveness con el message", () => {
     const message = "No se pudo confirmar que sea una persona presente. Intente nuevamente.";
     expect(
       parsePunchResponse({ success: true, message, data: { ...EVENT, status: "Error de Imagen" } }),
+    ).toEqual({ ok: false, kind: "liveness", message });
+  });
+
+  it("Error de Imagen con otro message → attempt", () => {
+    const message = "No se reconoció a la persona. Intente nuevamente.";
+    expect(
+      parsePunchResponse({ success: true, message, data: { ...EVENT, status: "Error de Imagen" } }),
     ).toEqual({ ok: false, kind: "attempt", message });
+    expect(
+      parsePunchResponse({ success: true, message: {}, data: { ...EVENT, status: "Error de Imagen" } }),
+    ).toEqual({ ok: false, kind: "attempt", message: PUNCH_ERROR });
+  });
+
+  it("success false de prueba de vida → liveness", () => {
+    const message = "No se pudo confirmar que sea una persona presente. Intente nuevamente.";
+    expect(parsePunchResponse({ success: false, message, data: {} })).toEqual({
+      ok: false,
+      kind: "liveness",
+      message,
+    });
   });
 
   it("Fuera de área → message sin intento", () => {

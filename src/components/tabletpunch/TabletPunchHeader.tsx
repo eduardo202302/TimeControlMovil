@@ -1,22 +1,22 @@
 import { Ionicons } from "@expo/vector-icons";
 import React, { useMemo } from "react";
-import { Image, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { Alert, Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   CARD_BACKGROUND,
   HEADER_BUTTON_ACTIVE_BACKGROUND,
-  HEADER_BUTTON_BACKGROUND,
   HEADER_NAVY,
   HEADER_TEXT,
 } from "@/constants/colors";
 import { RADIUS_LG, RADIUS_PILL, useResponsive } from "@/constants/responsive";
+import { KIOSK_EXIT_HOLD_MS } from "../../utils/tabletPunchRules";
 import { SHADOW_MD } from "@/constants/shadows";
 import { useSchoolStore } from "../../../store/useSchoolStore";
 
 const TIME_CONTROL_LOGO = require("../../../assets/images/logos/logopeq.png");
 const TIME_CONTROL_LOGO_ASPECT = 652 / 411;
 
-export default function TabletPunchHeader({ onMenu }: { onMenu: () => void }) {
+export default function TabletPunchHeader({ onExit }: { onExit: () => void }) {
   const { scale, verticalScale, font } = useResponsive();
   const insets = useSafeAreaInsets();
   const styles = useMemo(
@@ -28,17 +28,14 @@ export default function TabletPunchHeader({ onMenu }: { onMenu: () => void }) {
   const urlColegio = useSchoolStore((state) => state.urlColegio);
   const activeSchool = user?.user?.schoolUsers?.[0]?.school ?? school;
 
+  const confirmExit = () =>
+    Alert.alert("Salir de la tableta", "Se cerrará la sesión en este dispositivo.", [
+      { text: "Cancelar", style: "cancel" },
+      { text: "Cerrar sesión", style: "destructive", onPress: onExit },
+    ]);
+
   return (
     <View style={styles.header}>
-      <TouchableOpacity
-        onPress={onMenu}
-        style={styles.menuBtn}
-        activeOpacity={0.7}
-        accessibilityRole="button"
-        accessibilityLabel="Menú"
-      >
-        <Ionicons name="menu" size={scale(24)} color={HEADER_TEXT} />
-      </TouchableOpacity>
       {activeSchool?.logo ? (
         <Image
           source={{ uri: `${urlColegio}/${activeSchool.logo}` }}
@@ -56,9 +53,14 @@ export default function TabletPunchHeader({ onMenu }: { onMenu: () => void }) {
       <Text style={styles.title} numberOfLines={1}>
         Reconocimiento Facial
       </Text>
-      <View style={styles.brandPill}>
+      <Pressable
+        style={styles.brandPill}
+        delayLongPress={KIOSK_EXIT_HOLD_MS}
+        onLongPress={confirmExit}
+        accessible={false}
+      >
         <Image source={TIME_CONTROL_LOGO} style={styles.brandLogo} resizeMode="contain" />
-      </View>
+      </Pressable>
     </View>
   );
 }
@@ -82,14 +84,6 @@ function createStyles(
       ...SHADOW_MD,
       shadowColor: HEADER_NAVY,
       zIndex: 1,
-    },
-    menuBtn: {
-      width: scale(46),
-      height: scale(46),
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: RADIUS_LG,
-      backgroundColor: HEADER_BUTTON_BACKGROUND,
     },
     companyLogo: {
       width: scale(44),

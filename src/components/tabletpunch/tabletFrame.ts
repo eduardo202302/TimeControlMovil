@@ -3,7 +3,7 @@ import * as FileSystemLegacy from "expo-file-system/legacy";
 import { FRAME_CAPTURE_TIMEOUT_MS } from "../../utils/tabletPunchRules";
 
 /**
- * Cuadro congelado de la vista previa (solo __DEV__) para tapar el paso a
+ * Cuadro congelado de la vista previa para tapar el paso a
  * Amplify. Privacidad: el archivo solo vive en el caché de la app mientras se
  * muestra; no se sube, no se loguea y se borra al quitarlo, al cancelar y al
  * desmontar la pantalla. Los errores se tragan sin registrar la ruta.

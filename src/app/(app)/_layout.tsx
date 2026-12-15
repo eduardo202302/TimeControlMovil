@@ -33,7 +33,9 @@ import {
     type CompanyOption,
 } from "../../utils/chooseCompany";
 import { expoLocationApi } from "../../utils/locationApi";
+import { forceLogout } from "../../utils/session";
 import { promptLocationPermission } from "../../utils/punchLocation";
+import { shouldPromptLocationOnEnter } from "../../utils/tabletPunchRules";
 
 const ROUTE_TITLES: Record<string, string> = {
   "/punchinout": "Registrar Acceso",
@@ -59,7 +61,6 @@ const ROUTE_TITLES: Record<string, string> = {
   "/unauthorized": "Sin acceso",
   "/followup": "Seguimiento",
   "/tabletpunch": "Reconocimiento Facial",
-  "/livenessdebug": "Prueba Liveness",
 };
 
 export default function AppLayout() {
@@ -72,13 +73,15 @@ export default function AppLayout() {
 
   const [drawerVisible, setDrawerVisible] = useState(false);
 
+  const pathname = usePathname();
+  const promptLocationOnEnter = shouldPromptLocationOnEnter(pathname);
+
   // Permiso de ubicación (primer plano) al entrar con sesión — aquí y no en el
   // layout raíz para no tapar el login. No se espera: nunca frena la navegación.
   useEffect(() => {
-    void promptLocationPermission(expoLocationApi);
-  }, []);
+    if (promptLocationOnEnter) void promptLocationPermission(expoLocationApi);
+  }, [promptLocationOnEnter]);
 
-  const pathname = usePathname();
   // Reportar toma el failureReportMenuLabel de Tasker, igual que su opción del menú.
   const taskerConfig = useSchoolStore((state) => state.taskerConfig);
   const isReport = pathname === TASKER_REPORT_PATH;
@@ -164,7 +167,7 @@ export default function AppLayout() {
 
       {/* Header compartido */}
       {isTabletPunch ? (
-        <TabletPunchHeader onMenu={() => setDrawerVisible(true)} />
+        <TabletPunchHeader onExit={() => void forceLogout()} />
       ) : (
         <View style={styles.header}>
           <TouchableOpacity
@@ -199,7 +202,7 @@ export default function AppLayout() {
       <Slot key={activeSchoolId ?? "none"} />
 
       {/* Drawer compartido */}
-      {drawerVisible && (
+      {drawerVisible && !isTabletPunch && (
         <DrawerMenu
           isVisible={drawerVisible}
           onClose={() => setDrawerVisible(false)}

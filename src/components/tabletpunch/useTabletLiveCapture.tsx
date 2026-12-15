@@ -7,12 +7,6 @@ import {
   type LivenessErrorEvent,
 } from "../../utils/tabletPunchRules";
 
-/**
- * Captura real con el detector de Amplify embebido en el panel de cámara.
- * Solo en desarrollo: en producción el módulo sigue 100% con los mocks.
- */
-export const LIVE_FACE_CAPTURE_ENABLED = __DEV__;
-
 type LivenessModule = typeof import("expo-face-liveness-for-aws-amplify");
 
 /**
@@ -24,7 +18,9 @@ export type LiveCaptureStart = "started" | "unavailable" | "disabled" | "stale";
 /** "complete" con su sessionId o el evento del reductor según el `code` del onError nativo. */
 export type LiveCaptureOutcome = { kind: "complete"; sessionId: string } | LivenessErrorEvent;
 
-export const tabletLog = (...args: unknown[]) => console.log("[tabletpunch]", ...args);
+export const tabletLog = (...args: unknown[]) => {
+  if (__DEV__) console.log("[tabletpunch]", ...args);
+};
 
 export const wait = (ms: number) =>
   ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve();

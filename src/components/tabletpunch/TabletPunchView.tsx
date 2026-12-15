@@ -1,19 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useCameraPermissions, type CameraView } from "expo-camera";
+import type { CameraView } from "expo-camera";
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { BackHandler, Text, View } from "react-native";
 import { TEXT_MUTED } from "@/constants/colors";
 import { useResponsive } from "@/constants/responsive";
-import {
-  MOCK_BREAK_TAGS,
-  MOCK_SCENARIO,
-  MOCK_USER_SETTINGS,
-  mockCreateTabletPunch,
-  mockIdentifyByFace,
-  mockStartLivenessSession,
-  TABLET_MOCK_SCENARIOS,
-} from "@/constants/tabletPunchMock";
-import { useSchoolStore } from "../../../store/useSchoolStore";
 import type { UserSchedule } from "../../../types/typeStore/SchoolStoreType";
 import type { PunchCoordinates } from "../../utils/punchLocation";
 import type { Tag } from "../../utils/punchRules";
@@ -65,19 +55,22 @@ import {
 import TabletCameraPane from "./TabletCameraPane";
 import TabletCameraPreview from "./TabletCameraPreview";
 import TabletFrozenFrame from "./TabletFrozenFrame";
+import TabletPermissionsScreen from "./TabletPermissionsScreen";
 import { deleteFrame, takeFrame } from "./tabletFrame";
 import TabletClockCard from "./TabletClockCard";
 import TabletStatusCard from "./TabletStatusCard";
 import { createTabletPunchStyles } from "./tabletPunchStyles";
 import { useTabletCompanyContext } from "./useTabletCompanyContext";
 import {
-  LIVE_FACE_CAPTURE_ENABLED,
   tabletLog as log,
   useTabletLiveCapture,
   type LiveCaptureOutcome,
   wait,
 } from "./useTabletLiveCapture";
+import { useTabletPermissions } from "./useTabletPermissions";
 import { getTabletCoordinates, useTabletPositionRefresh } from "./useTabletPosition";
+
+const LIVENESS_FAIL: TabletPunchEvent = { type: "fail", reason: "liveness" };
 
 interface PendingPunch {
   sessionId: string;
@@ -96,7 +89,6 @@ export default function TabletPunchView() {
     [scale, verticalScale, font],
   );
   const layout = getTabletPunchLayout(width, height);
-  const todayHoliday = useSchoolStore((state) => state.todayHoliday);
   const company = useTabletCompanyContext();
   useTabletPositionRefresh();
 
@@ -110,16 +102,15 @@ export default function TabletPunchView() {
   const [activityKey, setActivityKey] = useState(0);
   const { flow, session } = machine;
 
-  // Vista previa de la cámara en idle (solo __DEV__). La cámara la usan por
+  // Vista previa de la cámara en idle. La cámara la usan por
   // turnos la vista previa y el detector: cameraBusyUntilRef marca hasta
   // cuándo el último que la soltó puede seguir liberándola.
   const [idleView, setIdleView] = useState<TabletIdleView>("rest");
   const [previewFailed, setPreviewFailed] = useState(false);
   // Captura real: onAnalysisComplete ya llegó (la tarjeta pasa a Identificación).
   const [analysisComplete, setAnalysisComplete] = useState(false);
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions({
-    get: LIVE_FACE_CAPTURE_ENABLED,
-  });
+  const permissions = useTabletPermissions(isTabletLocationRequired(null, company.settings));
+  const { refresh: refreshPermissions, requestCamera: requestCameraPermission } = permissions;
   const previewMountedRef = useRef(false);
   const cameraReadyRef = useRef(false);
   const cameraBusyUntilRef = useRef(0);
@@ -133,11 +124,7 @@ export default function TabletPunchView() {
     frameUri: string | null;
   } | null>(null);
   const frameUriRef = useRef<string | null>(null);
-  const cameraAccess = getCameraAccess({
-    liveCapture: LIVE_FACE_CAPTURE_ENABLED,
-    previewFailed,
-    permission: cameraPermission,
-  });
+  const cameraAccess = getCameraAccess({ previewFailed, permission: permissions.camera });
   const previewVisible = isCameraPreviewVisible(
     flow,
     idleView,
@@ -232,8 +219,11 @@ export default function TabletPunchView() {
     (result: PunchTabletResult, punchedAt: Date, reason?: Tag) => {
       if (result.ok) {
         endRun({ type: "punched", result: { status: result.event.status, punchedAt }, reason });
-      } else if (result.kind === "attempt") {
-        endRun({ type: "punchFailed" });
+      } else if (result.kind === "attempt" || result.kind === "liveness") {
+        endRun({
+          type: "punchFailed",
+          ...(result.kind === "liveness" ? { reason: "liveness" as const } : {}),
+        });
       } else {
         endRun({
           type: result.kind === "message" ? "punchMessage" : "punchUnavailable",
@@ -255,74 +245,17 @@ export default function TabletPunchView() {
       schedule: pending.schedule,
       tagId: tag?.id,
     };
-    if (LIVE_FACE_CAPTURE_ENABLED) {
-      log("ponche: enviando", request.type, tag ? "con motivo" : "");
-      setPunchSending(true);
-    }
+    log("ponche: enviando", request.type, tag ? "con motivo" : "");
+    setPunchSending(true);
     const sentAt = new Date();
-    const result = LIVE_FACE_CAPTURE_ENABLED
-      ? await punchTablet(request, controller.signal)
-      : await mockCreateTabletPunch(request, controller.signal);
+    const result = await punchTablet(request, controller.signal);
     if (controller.signal.aborted) return;
-    if (LIVE_FACE_CAPTURE_ENABLED) {
-      log("ponche:", result.ok ? result.event.status : `${result.kind} ${result.message}`);
-    }
+    log("ponche:", result.ok ? result.event.status : `${result.kind} ${result.message}`);
     // Hora real: la que guardó el servidor (respaldo: hora local del envío).
-    // Los mocks conservan la hora fija del escenario.
-    const punchedAt =
-      LIVE_FACE_CAPTURE_ENABLED && result.ok
-        ? resolveTabletPunchedAt(result.event, sentAt)
-        : pending.now;
+    const punchedAt = result.ok ? resolveTabletPunchedAt(result.event, sentAt) : pending.now;
     if (pending.livenessPassed) finishPunch(result, punchedAt, tag);
-    else endRun({ type: "fail" });
+    else endRun(LIVENESS_FAIL);
   }, [finishPunch, endRun]);
-
-  const runRecognition = useCallback(async (controller: AbortController) => {
-    const liveness = await mockStartLivenessSession(controller.signal);
-    const identity = await mockIdentifyByFace(liveness.sessionId, controller.signal);
-    if (controller.signal.aborted) return;
-    if (!identity) {
-      abortRef.current = null;
-      dispatch({ type: "fail" });
-      return;
-    }
-    const scenario = TABLET_MOCK_SCENARIOS[MOCK_SCENARIO];
-    const now = new Date(scenario.nowRD);
-    const input = buildTabletPunchInput({
-      now,
-      userSchedules: identity.userSchedules,
-      punchesToday: identity.punchesToday,
-      permissions: identity.permissionsToday,
-      companySettings: scenario.companySettings,
-      userSettings: MOCK_USER_SETTINGS,
-      holiday: todayHoliday,
-    });
-    const action = resolveTabletAction({ ...input, hasBreakTags: MOCK_BREAK_TAGS.length > 0 });
-    dispatch({
-      type: "identified",
-      identity,
-      action,
-      ...(action ? {} : { noActionMessage: getTabletNoActionMessage(input) }),
-    });
-    if (!action) {
-      abortRef.current = null;
-      return;
-    }
-    pendingRef.current = {
-      sessionId: liveness.sessionId,
-      schoolUserId: identity.schoolUser.id,
-      action,
-      schedule: input.schedule,
-      now,
-      coords: null,
-      livenessPassed: true,
-    };
-    if (action.requiresReason) {
-      abortRef.current = null;
-      return;
-    }
-    await submitPunch(controller);
-  }, [todayHoliday, submitPunch]);
 
   const runLiveRecognition = useCallback(
     async (controller: AbortController, sessionId: string) => {
@@ -344,8 +277,7 @@ export default function TabletPunchView() {
       if (livenessPassed && referenceImageBase64) {
         setCapturedImage(toImageDataUri(referenceImageBase64));
       }
-      const endOrFail = (event: TabletPunchEvent) =>
-        endRun(livenessPassed ? event : { type: "fail" });
+      const endOrFail = (event: TabletPunchEvent) => endRun(livenessPassed ? event : LIVENESS_FAIL);
       const openDay = getTabletOpenDay(identity);
       if (openDay) {
         log("jornada pendiente de otro día: sin acción");
@@ -387,7 +319,7 @@ export default function TabletPunchView() {
             action,
             noActionMessage: getTabletNoActionMessage(input),
           });
-        } else endRun({ type: "fail" });
+        } else endRun(LIVENESS_FAIL);
         abortRef.current = null;
         locationRef.current = null;
         return;
@@ -435,9 +367,10 @@ export default function TabletPunchView() {
       }
       log("detector:", outcome);
       abortPending();
-      dispatch({ type: outcome });
+      dispatch(outcome === "fail" ? LIVENESS_FAIL : { type: outcome });
+      if (outcome === "unavailable") void refreshPermissions();
     },
-    [abortPending, runLiveRecognition, markCameraBusy, clearHandoff],
+    [abortPending, runLiveRecognition, markCameraBusy, clearHandoff, refreshPermissions],
   );
 
   const {
@@ -478,48 +411,44 @@ export default function TabletPunchView() {
       return;
     }
     // 2.º toque desde la vista previa: sigue viva mientras se crea la sesión.
-    // Sin vista previa (sin permiso, producción) se arranca como siempre.
-    const fromPreview = LIVE_FACE_CAPTURE_ENABLED && effectiveIdleView === "preview";
+    // Sin vista previa (sin permiso o cámara caída) se arranca como siempre.
+    const fromPreview = effectiveIdleView === "preview";
     if (!fromPreview) closePreview();
     setAnalysisComplete(false);
     setCapturedImage(null);
     const controller = new AbortController();
     abortRef.current = controller;
     dispatch({ type: "start" });
-    if (LIVE_FACE_CAPTURE_ENABLED) {
-      const waitForCamera = () => wait(getCameraWaitMs(Date.now(), cameraBusyUntilRef.current));
-      // Sesión lista: cuadro congelado, desmontar la vista previa, esperar su
-      // liberación. Después el hook pasa credenciales y monta el detector.
-      const handoffFromPreview = async () => {
-        const frameUri = await takeFrame(cameraRef.current);
-        if (controller.signal.aborted) {
-          deleteFrame(frameUri);
-          return;
-        }
-        frameUriRef.current = frameUri;
-        setHandoff({ stage: "frozen", frameUri });
-        closePreview();
-        await waitForCamera();
-      };
-      if (fromPreview) setHandoff({ stage: "session", frameUri: null });
-      locationRef.current = getTabletCoordinates();
-      log("sesión: creando");
-      const started = await startLiveCapture(fromPreview ? handoffFromPreview : waitForCamera);
-      log("sesión:", started);
-      // Fallo de red/sesión: vuelve a la espera sin gastar intento. Si falló
-      // al crear la sesión, la vista previa sigue viva.
-      if (started === "unavailable" && !controller.signal.aborted) {
-        clearHandoff();
-        endRun({ type: "unavailable" });
+    const waitForCamera = () => wait(getCameraWaitMs(Date.now(), cameraBusyUntilRef.current));
+    // Sesión lista: cuadro congelado, desmontar la vista previa, esperar su
+    // liberación. Después el hook pasa credenciales y monta el detector.
+    const handoffFromPreview = async () => {
+      const frameUri = await takeFrame(cameraRef.current);
+      if (controller.signal.aborted) {
+        deleteFrame(frameUri);
+        return;
       }
-      // Compañía sin prueba de vida: aviso fijo, sin gastar intento.
-      if (started === "disabled" && !controller.signal.aborted) {
-        clearHandoff();
-        endRun({ type: "notice", message: LIVENESS_DISABLED_MESSAGE });
-      }
-      return;
+      frameUriRef.current = frameUri;
+      setHandoff({ stage: "frozen", frameUri });
+      closePreview();
+      await waitForCamera();
+    };
+    if (fromPreview) setHandoff({ stage: "session", frameUri: null });
+    locationRef.current = getTabletCoordinates();
+    log("sesión: creando");
+    const started = await startLiveCapture(fromPreview ? handoffFromPreview : waitForCamera);
+    log("sesión:", started);
+    // Fallo de red/sesión: vuelve a la espera sin gastar intento. Si falló
+    // al crear la sesión, la vista previa sigue viva.
+    if (started === "unavailable" && !controller.signal.aborted) {
+      clearHandoff();
+      endRun({ type: "unavailable" });
     }
-    await runRecognition(controller);
+    // Compañía sin prueba de vida: aviso fijo, sin gastar intento.
+    if (started === "disabled" && !controller.signal.aborted) {
+      clearHandoff();
+      endRun({ type: "notice", message: LIVENESS_DISABLED_MESSAGE });
+    }
   }, [
     flow,
     effectiveIdleView,
@@ -529,7 +458,6 @@ export default function TabletPunchView() {
     clearHandoff,
     requestCameraPermission,
     startLiveCapture,
-    runRecognition,
     endRun,
   ]);
 
@@ -578,16 +506,15 @@ export default function TabletPunchView() {
 
   const restartCountdown = useCallback(() => setCountdownKey((key) => key + 1), []);
 
-  // Solo __DEV__: Atrás cancela la captura y vuelve a la espera.
-  const cancelOnBack = LIVE_FACE_CAPTURE_ENABLED && flow.state === "recognizing";
+  // Atrás nunca sale de la pantalla; durante la captura la cancela.
+  const cancelOnBack = flow.state === "recognizing" && !punchSending;
   useEffect(() => {
-    if (!cancelOnBack) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (!punchSending) handleCancel();
+      if (cancelOnBack) handleCancel();
       return true;
     });
     return () => subscription.remove();
-  }, [cancelOnBack, punchSending, handleCancel]);
+  }, [cancelOnBack, handleCancel]);
 
   if (layout !== "landscape") {
     const unsupported = layout === "unsupported";
@@ -605,10 +532,20 @@ export default function TabletPunchView() {
     );
   }
 
+  if (!permissions.missing) return <View style={styles.screen} />;
+  if (permissions.missing.length > 0) {
+    return (
+      <TabletPermissionsScreen
+        missing={permissions.missing}
+        onGrant={() => void permissions.request()}
+        styles={styles}
+      />
+    );
+  }
+
   const paneTap = getCameraPaneTap(flow);
-  // Captura real en curso (solo __DEV__): misma tarjeta clara del mock, con
-  // las filas según la fase y el Cancelar dentro de la tarjeta.
-  const liveCapturing = LIVE_FACE_CAPTURE_ENABLED && flow.state === "recognizing";
+  // Captura en curso: las filas según la fase y el Cancelar dentro de la tarjeta.
+  const liveCapturing = flow.state === "recognizing";
   const capturePhase = getCapturePhase({ analysisComplete, identified: session != null });
   const handoffStage = getHandoffStage(handoff?.stage ?? null, liveDetector != null);
 
@@ -620,7 +557,7 @@ export default function TabletPunchView() {
       <TabletCameraPane
         flow={flow}
         session={session}
-        tags={LIVE_FACE_CAPTURE_ENABLED ? (company.breakTags ?? []) : MOCK_BREAK_TAGS}
+        tags={company.breakTags ?? []}
         countdownKey={countdownKey}
         onPaneTap={paneTap === "start" ? handleStart : paneTap === "return" ? handleReset : undefined}
         paneTapIsReturn={paneTap === "return"}
@@ -639,7 +576,6 @@ export default function TabletPunchView() {
           ) : undefined
         }
         idleBand={getIdleBand(effectiveIdleView, cameraAccess)}
-        cancelInCard={liveCapturing}
         frozenFrame={
           // En "session" se ve la vista previa viva; si se cayó, el spinner.
           handoff && (handoffStage !== "session" || !previewVisible) ? (
@@ -661,7 +597,7 @@ export default function TabletPunchView() {
           flow={flow}
           session={session}
           onHistoryScroll={restartCountdown}
-          holiday={LIVE_FACE_CAPTURE_ENABLED ? company.holiday : todayHoliday}
+          holiday={company.holiday}
           capture={
             liveCapturing
               ? { phase: capturePhase, onCancel: punchSending ? undefined : handleCancel }

@@ -42,25 +42,20 @@ interface Props {
   onPickReason: (tag: Tag) => void;
   onAutoReturn: () => void;
   /**
-   * Detector de liveness montado (solo __DEV__). Ocupa todo el panel en lugar
+   * Detector de liveness montado. Ocupa todo el panel en lugar
    * de la silueta; mientras está, no se pinta nada encima para no tapar el
    * óvalo ni el reto de luz.
    */
   liveDetector?: React.ReactNode;
   /**
-   * Vista previa de la cámara en idle (solo __DEV__, subestado "preview").
+   * Vista previa de la cámara en idle (subestado "preview").
    * Reemplaza la silueta; el óvalo punteado lo pinta la propia vista previa.
    */
   cameraPreview?: React.ReactNode;
   /** Textos de la banda de idle según el subestado (getIdleBand). */
   idleBand: TabletIdleBand;
   /**
-   * Captura real (solo __DEV__): el Cancelar está en la tarjeta derecha, así
-   * que en recognizing no se pinta la banda con su propio Cancelar.
-   */
-  cancelInCard?: boolean;
-  /**
-   * Paso de la vista previa al detector (solo __DEV__). `frozenFrame` es la
+   * Paso de la vista previa al detector. `frozenFrame` es la
    * capa con el cuadro congelado (o el spinner); va debajo del detector y se
    * desvanece al montarlo. Con `preparingCamera` la banda dice
    * "Preparando cámara…" en lugar de mostrar la silueta.
@@ -84,7 +79,6 @@ export default function TabletCameraPane({
   liveDetector,
   cameraPreview,
   idleBand,
-  cancelInCard = false,
   frozenFrame,
   preparingCamera = false,
   capturedImageUri,
@@ -183,16 +177,6 @@ export default function TabletCameraPane({
         <View style={styles.band}>
           <ActivityIndicator color={HEADER_TEXT} style={styles.bandSpinner} />
           <Text style={styles.bandLine}>{PREPARING_CAMERA_MESSAGE}</Text>
-        </View>
-      )}
-      {state === "recognizing" && !live && !cancelInCard && (
-        <View style={styles.band}>
-          {bandText(
-            "Mantén el rostro dentro del óvalo",
-            "La pantalla cambiará de color unos segundos",
-            styles.bandSubtitleRecognizing,
-          )}
-          {cancelButton}
         </View>
       )}
       {state === "reason" && (

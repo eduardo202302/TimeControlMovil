@@ -41,8 +41,16 @@ import {
   getHandoffStage,
   getCapturePhase,
   getCaptureSteps,
+  canAskTabletPermissions,
   getCameraAccess,
   getCameraPaneTap,
+  getFailedAttemptMessage,
+  getMissingTabletPermissions,
+  isTabletScreen,
+  PERMISSIONS_READ_TIMEOUT_MS,
+  shouldPromptLocationOnEnter,
+  KIOSK_EXIT_HOLD_MS,
+  LIVENESS_FAILED_MESSAGE,
   getCameraWaitMs,
   getIdleBand,
   getPreviewReleaseMs,
@@ -915,20 +923,12 @@ describe("vista previa de cámara en idle", () => {
     expect(IDLE_BAND_SUBTITLE).toBe("Mira de frente a la cámara");
   });
 
-  it("acceso: producción, error de vista previa o sin permiso → unavailable", () => {
+  it("acceso: error de vista previa o sin permiso → unavailable", () => {
     const granted = { granted: true, canAskAgain: true };
-    expect(getCameraAccess({ liveCapture: false, previewFailed: false, permission: granted })).toBe(
-      "unavailable",
-    );
-    expect(getCameraAccess({ liveCapture: true, previewFailed: true, permission: granted })).toBe(
-      "unavailable",
-    );
-    expect(getCameraAccess({ liveCapture: true, previewFailed: false, permission: null })).toBe(
-      "unavailable",
-    );
+    expect(getCameraAccess({ previewFailed: true, permission: granted })).toBe("unavailable");
+    expect(getCameraAccess({ previewFailed: false, permission: null })).toBe("unavailable");
     expect(
       getCameraAccess({
-        liveCapture: true,
         previewFailed: false,
         permission: { granted: false, canAskAgain: false },
       }),
@@ -938,14 +938,12 @@ describe("vista previa de cámara en idle", () => {
   it("acceso: con permiso → granted; pendiente → askable", () => {
     expect(
       getCameraAccess({
-        liveCapture: true,
         previewFailed: false,
         permission: { granted: true, canAskAgain: false },
       }),
     ).toBe("granted");
     expect(
       getCameraAccess({
-        liveCapture: true,
         previewFailed: false,
         permission: { granted: false, canAskAgain: true },
       }),
@@ -1397,5 +1395,137 @@ describe("formatTabletHolidayNotice", () => {
     // 25-dic 23:59 RD sigue; 26-dic 00:00 RD ya no.
     expect(formatTabletHolidayNotice(HOLIDAY, new Date("2026-12-26T03:59:00Z"))).not.toBeNull();
     expect(formatTabletHolidayNotice(HOLIDAY, new Date("2026-12-26T04:00:00Z"))).toBeNull();
+  });
+});
+
+describe("prueba de vida fallida (reason liveness)", () => {
+  const LIVENESS = { type: "fail", reason: "liveness" } as const;
+
+  it("texto propio; el no reconocido mantiene el suyo", () => {
+    expect(LIVENESS_FAILED_MESSAGE).toBe(
+      "No pudimos verificar tu rostro. Mira de frente a la cámara, con buena luz.",
+    );
+    const liveness = run({ type: "start" }, LIVENESS);
+    expect(liveness.flow).toEqual({ state: "idle", attempts: 1, failReason: "liveness" });
+    expect(getFailedAttemptMessage(liveness.flow)).toBe(
+      "No pudimos verificar tu rostro. Mira de frente a la cámara, con buena luz. Te queda 1 intento.",
+    );
+    const noMatch = run({ type: "start" }, { type: "fail" });
+    expect(noMatch.flow).toEqual({ state: "idle", attempts: 1 });
+    expect(getFailedAttemptMessage(noMatch.flow)).toBe("No te reconocimos. Te queda 1 intento.");
+  });
+
+  it("start y cancelar conservan el motivo; un fallo sin motivo lo borra", () => {
+    const cancelled = run({ type: "start" }, LIVENESS, { type: "start" }, { type: "cancel" });
+    expect(cancelled.flow).toEqual({ state: "idle", attempts: 1, failReason: "liveness" });
+    expect(getFailedAttemptMessage(cancelled.flow)).toBe(`${LIVENESS_FAILED_MESSAGE} Te queda 1 intento.`);
+    const reset = run({ type: "start" }, LIVENESS, { type: "start" }, { type: "fail" });
+    expect(reset.flow).toEqual({ state: "blocked", attempts: 2 });
+  });
+
+  it("punchFailed con reason liveness", () => {
+    const machine = run(
+      { type: "start" },
+      { type: "identified", identity: IDENTITY, action: ACTION },
+      { type: "punchFailed", reason: "liveness" },
+    );
+    expect(machine).toEqual({
+      flow: { state: "idle", attempts: 1, failReason: "liveness" },
+      session: null,
+    });
+  });
+
+  it("dos fallos de prueba de vida → blocked", () => {
+    expect(run({ type: "start" }, LIVENESS, { type: "start" }, LIVENESS).flow).toEqual({
+      state: "blocked",
+      attempts: 2,
+      failReason: "liveness",
+    });
+  });
+
+  it("attemptsExpired vuelve al inicio sin motivo", () => {
+    expect(run({ type: "start" }, LIVENESS, { type: "attemptsExpired" })).toEqual(
+      INITIAL_TABLET_PUNCH_MACHINE,
+    );
+  });
+});
+
+describe("getMissingTabletPermissions", () => {
+  const granted = { granted: true, canAskAgain: true };
+  const askable = { granted: false, canAskAgain: true };
+  const denied = { granted: false, canAskAgain: false };
+  const required = { locationRequired: true, readIncomplete: false };
+  const optional = { locationRequired: false, readIncomplete: false };
+
+  it("sin leer todavía → null", () => {
+    expect(getMissingTabletPermissions({ camera: null, location: granted, ...required })).toBeNull();
+    expect(getMissingTabletPermissions({ camera: granted, location: null, ...required })).toBeNull();
+  });
+
+  it("todo concedido → lista vacía", () => {
+    expect(getMissingTabletPermissions({ camera: granted, location: granted, ...required })).toEqual([]);
+  });
+
+  it("lista lo que falta, cámara primero", () => {
+    expect(getMissingTabletPermissions({ camera: denied, location: askable, ...required })).toEqual([
+      { kind: "camera", canAskAgain: false },
+      { kind: "location", canAskAgain: true },
+    ]);
+    expect(getMissingTabletPermissions({ camera: granted, location: denied, ...required })).toEqual([
+      { kind: "location", canAskAgain: false },
+    ]);
+  });
+
+  it("sin isValidLocation en la compañía la ubicación no se exige ni se espera", () => {
+    expect(getMissingTabletPermissions({ camera: granted, location: denied, ...optional })).toEqual([]);
+    expect(getMissingTabletPermissions({ camera: granted, location: null, ...optional })).toEqual([]);
+    expect(getMissingTabletPermissions({ camera: askable, location: null, ...optional })).toEqual([
+      { kind: "camera", canAskAgain: true },
+    ]);
+  });
+
+  it("lectura sin respuesta (tope o error) → pantalla de permisos con lo que no se pudo leer", () => {
+    expect(PERMISSIONS_READ_TIMEOUT_MS).toBe(5000);
+    expect(
+      getMissingTabletPermissions({ camera: null, location: null, locationRequired: true, readIncomplete: true }),
+    ).toEqual([
+      { kind: "camera", canAskAgain: true },
+      { kind: "location", canAskAgain: true },
+    ]);
+    expect(
+      getMissingTabletPermissions({ camera: granted, location: null, locationRequired: true, readIncomplete: true }),
+    ).toEqual([{ kind: "location", canAskAgain: true }]);
+    expect(
+      getMissingTabletPermissions({ camera: null, location: null, locationRequired: false, readIncomplete: true }),
+    ).toEqual([{ kind: "camera", canAskAgain: true }]);
+  });
+
+  it("Conceder solo si alguno se puede pedir", () => {
+    expect(canAskTabletPermissions([{ kind: "camera", canAskAgain: false }])).toBe(false);
+    expect(
+      canAskTabletPermissions([
+        { kind: "camera", canAskAgain: false },
+        { kind: "location", canAskAgain: true },
+      ]),
+    ).toBe(true);
+    expect(canAskTabletPermissions([])).toBe(false);
+  });
+});
+
+describe("kiosco", () => {
+  it("salida oculta: pulsación larga de 3 s", () => {
+    expect(KIOSK_EXIT_HOLD_MS).toBe(3000);
+  });
+
+  it("el layout no pide ubicación al entrar en /tabletpunch", () => {
+    expect(shouldPromptLocationOnEnter("/tabletpunch")).toBe(false);
+    expect(shouldPromptLocationOnEnter("/punchinout")).toBe(true);
+  });
+
+  it("solo se bloquea la orientación con lado menor >= 600 dp", () => {
+    expect(isTabletScreen(1280, 800)).toBe(true);
+    expect(isTabletScreen(600, 1024)).toBe(true);
+    expect(isTabletScreen(915, 412)).toBe(false);
+    expect(isTabletScreen(599, 1280)).toBe(false);
   });
 });

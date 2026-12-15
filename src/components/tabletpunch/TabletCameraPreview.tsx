@@ -12,7 +12,7 @@ interface Props {
 }
 
 /**
- * Vista previa de la cámara frontal (solo __DEV__) dentro del óvalo punteado
+ * Vista previa de la cámara frontal dentro del óvalo punteado
  * de espera. No graba. La cámara frontal se
  * ve espejada de forma nativa (PreviewView de CameraX / AVCapture), igual que
  * en el detector; el prop `mirror` de expo-camera solo afecta capturas.

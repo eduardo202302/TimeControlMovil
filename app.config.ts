@@ -41,7 +41,6 @@ const config: ExpoConfig = {
       "android.permission.CAMERA",
       "android.permission.ACCESS_FINE_LOCATION",
       "android.permission.ACCESS_COARSE_LOCATION",
-      "android.permission.RECORD_AUDIO",
     ],
     icon: "./assets/images/logos/logo_adaptive.png",
     adaptiveIcon: {
@@ -72,7 +71,7 @@ const config: ExpoConfig = {
       },
     ],
     "expo-secure-store",
-    "expo-image-picker",
+    ["expo-image-picker", { microphonePermission: false }],
     // Videos de los comentarios de Tasker (540p): módulo nativo, va en el build.
     "react-native-compressor",
     "@react-native-community/datetimepicker",
@@ -97,7 +96,7 @@ const config: ExpoConfig = {
     // Textos en español del detector de Amplify (res/values/strings.xml).
     "./plugins/withLivenessStrings",
     ["expo-face-liveness-for-aws-amplify", { cameraPermission }],
-    // Vista previa en vivo en la espera de tabletpunch (solo __DEV__): sin
+    // Vista previa en vivo en la espera de tabletpunch: sin
     // audio ni escáner de códigos (evita ML Kit en el build).
     [
       "expo-camera",

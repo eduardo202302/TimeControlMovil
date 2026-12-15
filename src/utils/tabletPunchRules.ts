@@ -67,7 +67,13 @@ export interface TabletPunchFlow {
    */
   unavailable?: true;
   message?: string;
+  failReason?: TabletFailReason;
 }
+
+export type TabletFailReason = "liveness";
+
+export const LIVENESS_FAILED_MESSAGE =
+  "No pudimos verificar tu rostro. Mira de frente a la cámara, con buena luz.";
 
 export const MAX_FACE_ATTEMPTS = 2;
 export const AUTO_RETURN_SECONDS = 30;
@@ -87,11 +93,22 @@ export const INITIAL_TABLET_PUNCH_FLOW: TabletPunchFlow = { state: "idle", attem
 export type TabletPunchLayout = "landscape" | "rotate" | "unsupported";
 
 export const TABLET_MIN_SIDE = 600;
+export const KIOSK_EXIT_HOLD_MS = 3000;
 export const UNSUPPORTED_DEVICE_MESSAGE = "Este módulo solo está disponible en tableta.";
 export const ROTATE_TABLET_MESSAGE = "Gira la tableta a horizontal.";
 
+export const TABLET_PUNCH_PATH = "/tabletpunch";
+
+export function shouldPromptLocationOnEnter(pathname: string): boolean {
+  return pathname !== TABLET_PUNCH_PATH;
+}
+
+export function isTabletScreen(width: number, height: number): boolean {
+  return Math.min(width, height) >= TABLET_MIN_SIDE;
+}
+
 export function getTabletPunchLayout(width: number, height: number): TabletPunchLayout {
-  if (Math.min(width, height) < TABLET_MIN_SIDE) return "unsupported";
+  if (!isTabletScreen(width, height)) return "unsupported";
   return width > height ? "landscape" : "rotate";
 }
 
@@ -114,9 +131,17 @@ export function canStartRecognition(flow: TabletPunchFlow): boolean {
   return flow.state === "idle";
 }
 
-function failAttempt(flow: TabletPunchFlow): TabletPunchFlow {
+function failAttempt(flow: TabletPunchFlow, failReason?: TabletFailReason): TabletPunchFlow {
   const attempts = flow.attempts + 1;
-  return { state: attempts >= MAX_FACE_ATTEMPTS ? "blocked" : "idle", attempts };
+  return {
+    state: attempts >= MAX_FACE_ATTEMPTS ? "blocked" : "idle",
+    attempts,
+    ...(failReason ? { failReason } : {}),
+  };
+}
+
+function keepFailReason(flow: TabletPunchFlow): Pick<TabletPunchFlow, "failReason"> {
+  return flow.failReason ? { failReason: flow.failReason } : {};
 }
 
 export function canReturnToIdle(flow: TabletPunchFlow): boolean {
@@ -145,7 +170,7 @@ export function isVerificationUnavailable(flow: TabletPunchFlow): boolean {
 }
 
 /**
- * Subestados de idle con captura real (solo __DEV__): "rest" muestra la
+ * Subestados de idle: "rest" muestra la
  * silueta sin cámara; "preview" muestra la cámara frontal en vivo dentro del
  * óvalo. El 1.er toque enciende la vista previa, el 2.º inicia el detector.
  */
@@ -203,22 +228,21 @@ export function getIdleBand(view: TabletIdleView, access: TabletCameraAccess): T
 }
 
 /**
- * Sin captura real (producción), con la vista previa caída o sin permiso que
- * se pueda pedir, idle se comporta como siempre: silueta y 1 toque = detector.
+ * Con la vista previa caída o sin permiso que se pueda pedir, idle se
+ * comporta como siempre: silueta y 1 toque = detector.
  */
 export function getCameraAccess(input: {
-  liveCapture: boolean;
   previewFailed: boolean;
   permission: { granted: boolean; canAskAgain: boolean } | null;
 }): TabletCameraAccess {
-  const { liveCapture, previewFailed, permission } = input;
-  if (!liveCapture || previewFailed || !permission) return "unavailable";
+  const { previewFailed, permission } = input;
+  if (previewFailed || !permission) return "unavailable";
   if (permission.granted) return "granted";
   return permission.canAskAgain ? "askable" : "unavailable";
 }
 
 /**
- * Paso de la vista previa al detector tras el 2.º toque (solo __DEV__):
+ * Paso de la vista previa al detector tras el 2.º toque:
  * - "session": la vista previa sigue viva mientras se crea la sesión.
  * - "frozen": se tomó un cuadro (o falló) y se desmontó la vista previa;
  *   se espera la liberación de la cámara y se pasan las credenciales.
@@ -340,11 +364,19 @@ export function formatAttempt(n: number): string {
   return `Intento ${n} de ${MAX_FACE_ATTEMPTS}`;
 }
 
-export function formatRemainingAttempts(attempts: number): string {
+function formatAttemptsLeft(attempts: number): string {
   const left = Math.max(MAX_FACE_ATTEMPTS - attempts, 0);
-  return left === 1
-    ? "No te reconocimos. Te queda 1 intento."
-    : `No te reconocimos. Te quedan ${left} intentos.`;
+  return left === 1 ? "Te queda 1 intento." : `Te quedan ${left} intentos.`;
+}
+
+export function formatRemainingAttempts(attempts: number): string {
+  return `No te reconocimos. ${formatAttemptsLeft(attempts)}`;
+}
+
+export function getFailedAttemptMessage(flow: TabletPunchFlow): string {
+  return flow.failReason === "liveness"
+    ? `${LIVENESS_FAILED_MESSAGE} ${formatAttemptsLeft(flow.attempts)}`
+    : formatRemainingAttempts(flow.attempts);
 }
 
 export function formatRDClock(date: Date): { time: string; period: "a. m." | "p. m." } {
@@ -546,6 +578,49 @@ export function shouldRequestTabletLocationPermission(permission: { status: stri
   return permission.status === "undetermined";
 }
 
+export type TabletPermissionKind = "camera" | "location";
+
+export interface TabletPermissionStatus {
+  granted: boolean;
+  canAskAgain: boolean;
+}
+
+export interface TabletMissingPermission {
+  kind: TabletPermissionKind;
+  canAskAgain: boolean;
+}
+
+export const TABLET_PERMISSION_LABELS: Record<TabletPermissionKind, string> = {
+  camera: "Cámara",
+  location: "Ubicación",
+};
+
+export const PERMISSIONS_REQUIRED_TITLE = "Permisos requeridos";
+export const PERMISSIONS_REQUIRED_MESSAGE =
+  "Para registrar el acceso con reconocimiento facial, la tableta necesita:";
+export const PERMISSION_ASKABLE_TEXT = "Pendiente";
+export const PERMISSION_DENIED_TEXT = "Denegado: actívalo en Ajustes";
+
+export const PERMISSIONS_READ_TIMEOUT_MS = 5000;
+
+export function getMissingTabletPermissions(input: {
+  camera: TabletPermissionStatus | null;
+  location: TabletPermissionStatus | null;
+  locationRequired: boolean;
+  readIncomplete: boolean;
+}): TabletMissingPermission[] | null {
+  const entries: [TabletPermissionKind, TabletPermissionStatus | null][] = [["camera", input.camera]];
+  if (input.locationRequired) entries.push(["location", input.location]);
+  if (!input.readIncomplete && entries.some(([, status]) => !status)) return null;
+  return entries
+    .filter(([, status]) => !status?.granted)
+    .map(([kind, status]) => ({ kind, canAskAgain: status?.canAskAgain ?? true }));
+}
+
+export function canAskTabletPermissions(missing: TabletMissingPermission[]): boolean {
+  return missing.some((permission) => permission.canAskAgain);
+}
+
 export const TABLET_POSITION_MAX_AGE_MS = 30 * 60_000;
 export const TABLET_POSITION_REFRESH_MS = 10 * 60_000;
 
@@ -688,7 +763,7 @@ export const INITIAL_TABLET_PUNCH_MACHINE: TabletPunchMachine = {
 export type TabletPunchEvent =
   | { type: "start" }
   | { type: "cancel" }
-  | { type: "fail" }
+  | { type: "fail"; reason?: TabletFailReason }
   | { type: "unavailable" }
   | {
       type: "identified";
@@ -698,7 +773,7 @@ export type TabletPunchEvent =
       noActionMessage?: string;
     }
   | { type: "punched"; result: TabletPunchResult; reason?: Tag }
-  | { type: "punchFailed" }
+  | { type: "punchFailed"; reason?: TabletFailReason }
   | { type: "punchMessage"; message: string }
   | { type: "punchUnavailable"; message: string }
   | { type: "notice"; message: string }
@@ -723,16 +798,22 @@ export function reduceTabletPunch(
   switch (event.type) {
     case "start":
       return canStartRecognition(flow)
-        ? { flow: { state: "recognizing", attempts: flow.attempts }, session: null }
+        ? {
+            flow: { state: "recognizing", attempts: flow.attempts, ...keepFailReason(flow) },
+            session: null,
+          }
         : machine;
     case "cancel":
       if (flow.state === "recognizing") {
-        return { flow: { state: "idle", attempts: flow.attempts }, session: null };
+        return {
+          flow: { state: "idle", attempts: flow.attempts, ...keepFailReason(flow) },
+          session: null,
+        };
       }
       return flow.state === "reason" ? INITIAL_TABLET_PUNCH_MACHINE : machine;
     case "fail":
       if (flow.state !== "recognizing" || session) return machine;
-      return { flow: failAttempt(flow), session: null };
+      return { flow: failAttempt(flow, event.reason), session: null };
     case "unavailable":
       if (flow.state !== "recognizing" || session) return machine;
       return { flow: { state: "idle", attempts: flow.attempts, unavailable: true }, session: null };
@@ -769,7 +850,7 @@ export function reduceTabletPunch(
     }
     case "punchFailed":
       if (!isAwaitingPunch(machine)) return machine;
-      return { flow: failAttempt(flow), session: null };
+      return { flow: failAttempt(flow, event.reason), session: null };
     case "punchMessage":
       if (!isAwaitingPunch(machine)) return machine;
       return { flow: { state: "idle", attempts: flow.attempts, message: event.message }, session: null };

@@ -31,10 +31,10 @@ import {
   formatAttempt,
   formatRDClock,
   formatRDMarkedDay,
-  formatRemainingAttempts,
   formatTabletHolidayNotice,
   getAttemptNumber,
   getCaptureSteps,
+  getFailedAttemptMessage,
   getStatusTint,
   getTabletHistory,
   getTabletPunchDetail,
@@ -61,7 +61,7 @@ const CATEGORY_ICONS: Record<PunchCategory, keyof typeof Ionicons.glyphMap> = {
 const ACTION_CHIPS = ["Inicio / Fin Jornada", "Inicio / Fin Almuerzo", "Inicio / Fin Break"];
 
 /**
- * Captura real en curso (solo __DEV__): las filas siguen la fase, la prueba de
+ * Captura en curso: las filas siguen la fase, la prueba de
  * luz usa una barra indeterminada y el Cancelar vive en la tarjeta (el panel
  * izquierdo lo ocupa el detector).
  */
@@ -304,7 +304,7 @@ function IdleBody({
         hasFailedAttempt(flow) && (
           <View style={styles.notice}>
             <Ionicons name="alert-circle-outline" size={scale(24)} color={ERROR_COLOR} />
-            <Text style={styles.noticeText}>{formatRemainingAttempts(flow.attempts)}</Text>
+            <Text style={styles.noticeText}>{getFailedAttemptMessage(flow)}</Text>
           </View>
         )
       )}
@@ -312,10 +312,6 @@ function IdleBody({
   );
 }
 
-/**
- * Sin `capture` (flujo mock) se pinta como siempre: luz en curso con la barra
- * fija. Con captura real, las filas salen de getCaptureSteps(phase).
- */
 function Steps({
   capture,
   styles,

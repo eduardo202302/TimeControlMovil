@@ -16,6 +16,7 @@ import {
   FROZEN_FRAME_DIM,
   HEADER_NAVY,
   HEADER_TEXT,
+  ON_PRIMARY,
   ON_PRIMARY_MUTED,
   ONLINE_DOT,
   PRIMARY_500,
@@ -41,7 +42,7 @@ import {
 } from "@/constants/colors";
 import { RADIUS_2XL, RADIUS_LG, RADIUS_PILL, RADIUS_XL } from "@/constants/responsive";
 import { SHADOW_MD } from "@/constants/shadows";
-import { CARD_FORM, FOOTER_BTN_CANCEL } from "@/styles/surfaces";
+import { CARD_FORM, FOOTER_BTN_CANCEL, FOOTER_BTN_SAVE } from "@/styles/surfaces";
 
 export const TABLET_PANEL_WIDTH = 480;
 
@@ -123,6 +124,37 @@ export function createTabletPunchStyles(
       color: TEXT_SECONDARY,
       textAlign: "center",
     },
+    permissionTitle: { fontSize: font(24), fontWeight: "700", color: TEXT_PRIMARY },
+    permissionList: { width: scale(420), gap: verticalScale(10) },
+    permissionRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: scale(12),
+      padding: scale(14),
+      borderRadius: RADIUS_LG,
+      borderWidth: 1,
+      borderColor: CARD_BORDER_V2,
+      backgroundColor: CARD_BACKGROUND,
+    },
+    permissionLabel: { flex: 1, fontSize: font(17), fontWeight: "600", color: TEXT_PRIMARY },
+    permissionStatus: { fontSize: font(14), color: ERROR_TEXT },
+    permissionActions: { flexDirection: "row", gap: scale(12), marginTop: verticalScale(8) },
+    permissionButton: {
+      ...FOOTER_BTN_SAVE,
+      height: verticalScale(48),
+      paddingHorizontal: scale(28),
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    permissionButtonText: { fontSize: font(16), fontWeight: "700", color: ON_PRIMARY },
+    permissionButtonSecondary: {
+      ...FOOTER_BTN_CANCEL,
+      height: verticalScale(48),
+      paddingHorizontal: scale(28),
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    permissionButtonSecondaryText: { fontSize: font(16), fontWeight: "600", color: TEXT_SECONDARY },
 
     camera: {
       flex: 1,
@@ -217,7 +249,6 @@ export function createTabletPunchStyles(
     bandLine: { flex: 1, fontSize: font(18), color: HEADER_TEXT },
     bandSubtitle: { fontSize: font(16), color: RIBBON_TEXT_MUTED },
     bandSubtitleIdle: { color: PRIMARY_TINT_BACKGROUND },
-    bandSubtitleRecognizing: { color: ON_PRIMARY_MUTED },
     bandSubtitleBlocked: { color: DANGER_TINT_BACKGROUND },
     bandCount: { fontSize: font(15), color: RIBBON_TEXT_MUTED },
     bandButton: {

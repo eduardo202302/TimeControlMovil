@@ -24,15 +24,20 @@ export const VALID_MOBILE_PATHS: Set<string> = new Set([
   "/reportfault",
   "/followup",
   "/tabletpunch",
-  "/livenessdebug",
 ]);
 
 export const DEFAULT_MOBILE_PATH = "/punchinout";
 
-/** `defaultMenu.path` del backend → ruta mobile válida, o el fallback. */
-export function resolveMobilePath(defaultMenuPath?: string | null): string {
-  if (defaultMenuPath && VALID_MOBILE_PATHS.has(defaultMenuPath)) {
-    return defaultMenuPath;
+/**
+ * `defaultMenu.path` del backend → ruta mobile válida; si no, el primer ítem
+ * del menú (`initialPath`) si es válido; si no, el fallback.
+ */
+export function resolveMobilePath(
+  defaultMenuPath?: string | null,
+  initialPath?: string | null,
+): string {
+  for (const path of [defaultMenuPath, initialPath]) {
+    if (path && VALID_MOBILE_PATHS.has(path)) return path;
   }
   return DEFAULT_MOBILE_PATH;
 }
