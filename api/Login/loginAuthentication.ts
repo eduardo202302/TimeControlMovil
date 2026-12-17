@@ -1,5 +1,6 @@
 import axios from "axios";
 import * as Storage from "../../src/utils/storage";
+import { extractResetToken } from "../../src/utils/forgotPasswordRules";
 import { useSchoolStore } from "../../store/useSchoolStore";
 import {
   ValidaPin,
@@ -119,7 +120,10 @@ const validatePin = async (pin: ValidaPin) => {
     const response = await api.post("/authentication/verifypin", {
       pin: pin.pin.trim(),
     });
-    useSchoolStore.getState().setTokenPassword(response.data.data);
+    // Solo un éxito real trae token; un fallo trae data = {} y no debe pisar
+    // el tokenPassword (ver extractResetToken).
+    const resetToken = extractResetToken(response.data);
+    if (resetToken) useSchoolStore.getState().setTokenPassword(resetToken);
 
     return response.data;
   } catch (error) {

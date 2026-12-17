@@ -1,4 +1,6 @@
-import FormForgotPassword from "@/components/login/FormForgotPassword";
+import FormForgotPassword, {
+  type ForgotPasswordNext,
+} from "@/components/login/FormForgotPassword";
 import ResetPassword from "@/components/login/Reset-password";
 import VerifyPin from "@/components/login/Verify-pin";
 import { useResponsive } from "@/constants/responsive";
@@ -17,6 +19,19 @@ const ForgotPassword = () => {
 
   // step: 1 = formulario, 2 = PIN, 3 = reset password
   const [step, setStep] = useState(1);
+  // Aviso que muestra el paso 2 al llegar ("Te enviamos un PIN a tu correo.").
+  const [pinNotice, setPinNotice] = useState<string | null>(null);
+
+  // Paso 1 → 2 (PIN enviado por correo) o → 3 directo (se ingresó un PIN y el
+  // backend ya devolvió el token; FormForgotPassword lo guardó en el store).
+  const handleIdentified = (next: ForgotPasswordNext) => {
+    if (next.step === 3) {
+      setStep(3);
+      return;
+    }
+    setPinNotice(next.message);
+    setStep(2);
+  };
 
   return (
     <SafeAreaView style={styles.container}>
@@ -30,14 +45,14 @@ const ForgotPassword = () => {
           keyboardShouldPersistTaps="handled"
         >
           {step === 1 && (
-            <FormForgotPassword
-              onNext={() => setStep(2)} // cuando termine el primer formulario
-            />
+            <FormForgotPassword onNext={handleIdentified} />
           )}
 
           {step === 2 && (
             <VerifyPin
+              notice={pinNotice}
               onNext={() => setStep(3)} // cuando se verifique el PIN
+              onBack={() => setStep(1)} // "Volver" regresa al paso 1
             />
           )}
 

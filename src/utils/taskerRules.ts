@@ -1254,6 +1254,54 @@ export function getNearestElsewhereHint(
   };
 }
 
+// ─── Bancas cercanas tras ponchar ───────────────────────────────────────────
+
+/** Cuántas bancas cercanas muestra el ponchador tras un ponche exitoso. */
+export const NEARBY_BANCAS_LIMIT = 3;
+
+export interface NearbyBanca {
+  clientId: number;
+  /** Nombre con el código de banca si la compañía lo muestra (getTaskerClientName). */
+  label: string;
+  distanceMeters: number;
+  /** "a 350 m" / "a 1.2 km" (formatDistanceAway). */
+  distanceLabel: string | null;
+}
+
+/**
+ * Las `limit` bancas (clientes de Tasker del empleado) más cercanas a
+ * `coords`, de la más cercana a la más lejana, UNA por cliente: la distancia
+ * de cada cliente es la de su dirección más cercana (collectAddressCandidates
+ * + pickNearestAddressCandidate, el mismo criterio que "Más cercana" en
+ * Reportar, empates incluidos). Empate entre clientes → el orden de
+ * `clients`. Lista vacía (no se muestra nada) si Tasker no está conectado, no
+ * hay coords, no hay clientes o ninguno tiene direcciones con coordenadas.
+ */
+export function getNearbyBancas(
+  clients: TaskerUserClient[],
+  coords: { latitude: number; longitude: number } | null | undefined,
+  config: TaskerCompanyConfig | null | undefined,
+  limit: number = NEARBY_BANCAS_LIMIT,
+): NearbyBanca[] {
+  if (!isTaskerEnabled(config) || !coords || limit <= 0) return [];
+  const candidates = collectAddressCandidates(clients, coords);
+  const nearestPerClient = clients.flatMap((client) => {
+    const nearest = pickNearestAddressCandidate(
+      candidates.filter((c) => c.clientId === client.id),
+      client.id,
+    );
+    return nearest ? [{ client, nearest }] : [];
+  });
+  // sort es estable: a igual distancia se conserva el orden de `clients`.
+  nearestPerClient.sort((a, b) => a.nearest.distanceMeters - b.nearest.distanceMeters);
+  return nearestPerClient.slice(0, limit).map(({ client, nearest }) => ({
+    clientId: client.id,
+    label: getTaskerClientName(client, config),
+    distanceMeters: nearest.distanceMeters,
+    distanceLabel: formatDistanceAway(nearest.distanceMeters),
+  }));
+}
+
 /** Diagnóstico (__DEV__): cliente · dirección · lat/lng a 4 decimales · km. */
 export function formatAddressCandidatesTable(candidates: AddressCandidate[]): string {
   const header = ["Cliente", "Dirección", "Lat", "Lng", "Km"];

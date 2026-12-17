@@ -30,15 +30,23 @@ import {
   View,
 } from "react-native";
 import { validateUser } from "../../../api/Login/loginAuthentication";
+import { useSchoolStore } from "../../../store/useSchoolStore";
 import { ValidateUser } from "../../../types/typesLogin/ForgotPasswordType";
 import { ERROR_COLOR } from "@/constants/colors";
 import { SHADOW_LG, SHADOW_PRIMARY } from "@/constants/shadows";
 import { useAuthTheme } from "@/hooks/useAuthTheme";
 import type { AuthTheme } from "../../utils/authThemeRules";
+import {
+  resolveForgotPasswordStep,
+  type ForgotPasswordDecision,
+} from "../../utils/forgotPasswordRules";
 import AuthBrandHeader from "./AuthBrandHeader";
 
+/** Paso al que se avanza: 2 (PIN enviado por correo) o 3 (se ingresó un PIN). */
+export type ForgotPasswordNext = Exclude<ForgotPasswordDecision, { step: 1 }>;
+
 interface FormForgotPasswordProps {
-  onNext: () => void;
+  onNext: (next: ForgotPasswordNext) => void;
 }
 
 export default function FormForgotPassword({ onNext }: FormForgotPasswordProps) {
@@ -62,18 +70,28 @@ export default function FormForgotPassword({ onNext }: FormForgotPasswordProps) 
     user: "",
   };
 
-  const { handleSubmit, control } = useForm<ValidateUser>({
+  const {
+    handleSubmit,
+    control,
+    formState: { isSubmitting },
+  } = useForm<ValidateUser>({
     defaultValues: valueDefault,
   });
 
   const onSubmit = async (data: ValidateUser) => {
     const response = await validateUser(data);
     console.log("Respuesta de validación:", response);
-    if (!response.success) {
-      setMensaje({ texto: response.message, tipo: "error" });
+    const decision = resolveForgotPasswordStep(response);
+    if (decision.step === 1) {
+      setMensaje({ texto: decision.error, tipo: "error" });
       return;
     }
-    onNext();
+    // Se ingresó un PIN: el backend ya devolvió el token de cambio — se guarda
+    // y se salta la verificación del PIN (igual que el webapp).
+    if (decision.step === 3) {
+      useSchoolStore.getState().setTokenPassword(decision.resetToken);
+    }
+    onNext(decision);
   };
 
   return (
@@ -103,13 +121,17 @@ export default function FormForgotPassword({ onNext }: FormForgotPasswordProps) 
         <Controller
           name="user"
           control={control}
-          rules={{ required: "El usuario es requerido" }}
+          rules={{
+            validate: (value) =>
+              value.trim() !== "" ||
+              "Ingresa tu usuario, email, teléfono o PIN",
+          }}
           render={({ field, fieldState }) => (
             <>
               <InputField
                 styles={inputStyles}
                 icon="person-outline"
-                placeholder="Usuario"
+                placeholder="Usuario, email, teléfono o PIN"
                 value={field.value}
                 onChangeText={field.onChange}
               />
@@ -121,10 +143,13 @@ export default function FormForgotPassword({ onNext }: FormForgotPasswordProps) 
         />
 
         <TouchableOpacity
-          style={styles.button}
+          style={[styles.button, isSubmitting && styles.buttonDisabled]}
           onPress={handleSubmit(onSubmit)}
+          disabled={isSubmitting}
         >
-          <Text style={styles.buttonText}>Enviar</Text>
+          <Text style={styles.buttonText}>
+            {isSubmitting ? "Enviando..." : "Enviar"}
+          </Text>
         </TouchableOpacity>
 
         <View style={styles.register}>
@@ -305,6 +330,9 @@ function createStyles(
       padding: scale(13),
       borderRadius: RADIUS_LG,
       marginTop: verticalScale(18),
+    },
+    buttonDisabled: {
+      opacity: 0.7,
     },
     buttonText: {
       color: theme.buttonText,

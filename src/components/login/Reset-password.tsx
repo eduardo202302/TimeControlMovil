@@ -10,6 +10,7 @@ import {
   View,
 } from "react-native";
 import { resetPassword } from "../../../api/Login/loginAuthentication";
+import { resolveRecoveryMessage } from "../../utils/forgotPasswordRules";
 import { NewPasswordType } from "../../../types/typesLogin/ForgotPasswordType";
 import { RADIUS_3XL, RADIUS_LG, useResponsive } from "@/constants/responsive";
 import {
@@ -72,9 +73,9 @@ export default function ResetPassword() {
 
     console.log("Respuesta de reset password:", response);
 
-    if (!response.success) {
+    if (response?.success !== true) {
       setMensaje({
-        texto: response.message || "Error al restablecer la contraseña",
+        texto: resolveRecoveryMessage(response?.message),
         tipo: "error",
       });
       return;

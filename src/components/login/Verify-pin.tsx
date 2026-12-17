@@ -1,5 +1,4 @@
 ﻿import { Ionicons } from "@expo/vector-icons";
-import { router } from "expo-router";
 import React, { useMemo, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import {
@@ -10,6 +9,7 @@ import {
   View,
 } from "react-native";
 import { validatePin } from "../../../api/Login/loginAuthentication";
+import { resolveRecoveryMessage } from "../../utils/forgotPasswordRules";
 import { ValidaPin } from "../../../types/typesLogin/ForgotPasswordType";
 import { RADIUS_3XL, RADIUS_LG, useResponsive } from "@/constants/responsive";
 import {
@@ -37,10 +37,13 @@ import type { AuthTheme } from "../../utils/authThemeRules";
 import AuthBrandHeader from "./AuthBrandHeader";
 
 interface VerifyPinProps {
-  onNext: () => void; // funciÃ³n para avanzar al siguiente paso
+  onNext: () => void; // avanza al paso 3 (nueva contraseña)
+  onBack: () => void; // regresa al paso 1 (identificador)
+  /** Aviso al llegar (p. ej. "Te enviamos un PIN a tu correo."). */
+  notice?: string | null;
 }
 
-const VerifyPin = ({ onNext }: VerifyPinProps) => {
+const VerifyPin = ({ onNext, onBack, notice }: VerifyPinProps) => {
   const { scale, verticalScale, font } = useResponsive();
   const theme = useAuthTheme();
   const styles = useMemo(
@@ -55,24 +58,28 @@ const VerifyPin = ({ onNext }: VerifyPinProps) => {
   const [mensaje, setMensaje] = useState<{
     texto: string;
     tipo: "error" | "success";
-  } | null>(null);
+  } | null>(notice ? { texto: notice, tipo: "success" } : null);
 
   const valueDefault: ValidaPin = {
     pin: "",
   };
 
-  const { handleSubmit, control, setValue } = useForm<ValidaPin>({
+  const {
+    handleSubmit,
+    control,
+    formState: { isSubmitting },
+  } = useForm<ValidaPin>({
     defaultValues: valueDefault,
   });
 
   const onSubmit = async (data: ValidaPin) => {
-    const respoaense = await validatePin(data);
-    console.log("Respuesta de validaciÃ³n PIN:", respoaense);
-    if (!respoaense.success) {
-      setMensaje({ texto: respoaense.message, tipo: "error" });
+    const response = await validatePin(data);
+    console.log("Respuesta de validación PIN:", response);
+    if (response?.success !== true) {
+      setMensaje({ texto: resolveRecoveryMessage(response?.message), tipo: "error" });
       return;
     }
-    onNext(); // avanzar al siguiente paso despuÃ©s de enviar el formulario
+    onNext(); // avanzar al paso 3 (nueva contraseña)
   };
 
   return (
@@ -131,14 +138,17 @@ const VerifyPin = ({ onNext }: VerifyPinProps) => {
 
         {/* Botón */}
         <TouchableOpacity
-          style={styles.button}
+          style={[styles.button, isSubmitting && styles.buttonDisabled]}
           onPress={handleSubmit(onSubmit)}
+          disabled={isSubmitting}
         >
-          <Text style={styles.buttonText}>Enviar</Text>
+          <Text style={styles.buttonText}>
+            {isSubmitting ? "Verificando..." : "Enviar"}
+          </Text>
         </TouchableOpacity>
 
-        {/* Volver */}
-        <TouchableOpacity onPress={() => router.back()}>
+        {/* Volver al paso 1 (no sale de la pantalla) */}
+        <TouchableOpacity onPress={onBack} disabled={isSubmitting}>
           <Text style={styles.back}>Volver</Text>
         </TouchableOpacity>
       </View>
@@ -295,6 +305,9 @@ function createStyles(
       padding: scale(13),
       borderRadius: RADIUS_LG,
       marginTop: verticalScale(18),
+    },
+    buttonDisabled: {
+      opacity: 0.7,
     },
     buttonText: {
       color: theme.buttonText,

@@ -60,6 +60,50 @@ export function userValidatesLocation(user: User | null | undefined): boolean {
   );
 }
 
+// ─── Referencia de la empresa (geocerca) ──────────────────────────────────────
+
+interface CompanyLocationSource {
+  schoolLatitude?: unknown;
+  schoolLongitude?: unknown;
+  latitude?: unknown;
+  longitude?: unknown;
+  address?: {
+    latitude?: unknown;
+    longitude?: unknown;
+    location?: { lat?: unknown; lng?: unknown } | null;
+  } | null;
+}
+
+/**
+ * Coordenadas de la sede/empresa para la geocerca: la primera presente de
+ * schoolLatitude → latitude → address.latitude → address.location.lat →
+ * settings.schoolLatitude (y lo mismo para la longitud). address.location es
+ * donde las guarda el backend cuando address.latitude no existe
+ * (face-class-api createPunchEventContext.js:134-146). Sin dato → NaN; quien
+ * llama decide (Number.isFinite / distinto de 0).
+ */
+export function resolveCompanyCoordinates(
+  school: CompanyLocationSource | null | undefined,
+  settings: { schoolLatitude?: unknown; schoolLongitude?: unknown } | null | undefined,
+): PunchCoordinates {
+  return {
+    latitude: Number(
+      school?.schoolLatitude ??
+        school?.latitude ??
+        school?.address?.latitude ??
+        school?.address?.location?.lat ??
+        settings?.schoolLatitude,
+    ),
+    longitude: Number(
+      school?.schoolLongitude ??
+        school?.longitude ??
+        school?.address?.longitude ??
+        school?.address?.location?.lng ??
+        settings?.schoolLongitude,
+    ),
+  };
+}
+
 /** Antigüedad máxima aceptada de la última posición conocida. */
 export const LAST_KNOWN_MAX_AGE_MS = 120_000;
 /** Precisión mínima (metros) de la última posición conocida. */

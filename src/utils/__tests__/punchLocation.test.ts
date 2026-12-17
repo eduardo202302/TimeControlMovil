@@ -5,6 +5,7 @@ import {
   isAccuracySufficient,
   isApproximateLocationPermission,
   isLocationValidationEnabled,
+  resolveCompanyCoordinates,
   userValidatesLocation,
   LAST_KNOWN_MAX_AGE_MS,
   LAST_KNOWN_REQUIRED_ACCURACY_M,
@@ -405,5 +406,51 @@ describe("userValidatesLocation", () => {
     expect(userValidatesLocation(user(undefined, { isValidLocation: true }, {}))).toBe(true);
     expect(userValidatesLocation({ school: { settings: { isValidLocation: true } } } as never)).toBe(true);
     expect(userValidatesLocation(null)).toBe(false);
+  });
+});
+
+describe("resolveCompanyCoordinates", () => {
+  it("lee address.location.lat/lng cuando address.latitude no existe (como el backend)", () => {
+    expect(
+      resolveCompanyCoordinates({ address: { location: { lat: 18.47, lng: -69.93 } } }, {}),
+    ).toEqual({ latitude: 18.47, longitude: -69.93 });
+  });
+
+  it("address.latitude/longitude tienen prioridad sobre address.location", () => {
+    expect(
+      resolveCompanyCoordinates(
+        { address: { latitude: 18.5, longitude: -69.9, location: { lat: 1, lng: 2 } } },
+        {},
+      ),
+    ).toEqual({ latitude: 18.5, longitude: -69.9 });
+  });
+
+  it("mantiene el orden previo: schoolLatitude → latitude → address → settings", () => {
+    expect(
+      resolveCompanyCoordinates(
+        { schoolLatitude: 1, schoolLongitude: 2, latitude: 3, longitude: 4 },
+        { schoolLatitude: 5, schoolLongitude: 6 },
+      ),
+    ).toEqual({ latitude: 1, longitude: 2 });
+    expect(resolveCompanyCoordinates({ latitude: 3, longitude: 4 }, {})).toEqual({
+      latitude: 3,
+      longitude: 4,
+    });
+    expect(
+      resolveCompanyCoordinates({ address: {} }, { schoolLatitude: 5, schoolLongitude: 6 }),
+    ).toEqual({ latitude: 5, longitude: 6 });
+  });
+
+  it("acepta coordenadas como string (vienen así de algunos guardados)", () => {
+    expect(
+      resolveCompanyCoordinates({ address: { latitude: "18.5", longitude: "-69.9" } }, null),
+    ).toEqual({ latitude: 18.5, longitude: -69.9 });
+  });
+
+  it("empresa sin dirección → NaN (sin referencia: el ponchador muestra «Error de Configuración»)", () => {
+    const { latitude, longitude } = resolveCompanyCoordinates({ address: { location: {} } }, {});
+    expect(Number.isNaN(latitude)).toBe(true);
+    expect(Number.isNaN(longitude)).toBe(true);
+    expect(Number.isNaN(resolveCompanyCoordinates(undefined, undefined).latitude)).toBe(true);
   });
 });

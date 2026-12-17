@@ -152,7 +152,7 @@ import {
   hasOpenJornadaToday,
   userRequiresJornadaForReport,
 } from "../../utils/reportJornadaRules";
-import { TASKER_REPORT_PATH } from "../../utils/taskerRules";
+import { getNearbyBancas, TASKER_REPORT_PATH } from "../../utils/taskerRules";
 import { recordJornadaCheck } from "../../utils/reportJornada";
 import { expoLocationApi } from "../../utils/locationApi";
 import {
@@ -162,6 +162,7 @@ import {
   promptLocationPermission,
   userValidatesLocation,
   readWithAccuracyRetry,
+  resolveCompanyCoordinates,
   resolveLocationCardStatus,
   startOptionalPunchCoordinates,
   toAccurateCoordinates,
@@ -646,6 +647,22 @@ export default function PunchInOut() {
   const [currentLocationInfo, setCurrentLocationInfo] = useState<
     (AccurateCoordinates & { address: string; approximate: boolean }) | null
   >(null);
+  // Card "Bancas cercanas": coordenadas del último ponche exitoso (las mismas
+  // que viajaron en el POST, sin otra lectura de GPS). null = no se muestra
+  // (ponche sin coordenadas o que redirige a Reportar). Se reemplaza en cada
+  // ponche exitoso; un intento fallido o cancelado no la toca (igual que el
+  // Historial resaltado). Las bancas se derivan en render del store, así un
+  // cambio de sesión o de clientes se refleja sin otro ponche.
+  const [bancasCoords, setBancasCoords] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
+  const taskerClients = useSchoolStore((state) => state.taskerClients);
+  const taskerConfig = useSchoolStore((state) => state.taskerConfig);
+  const nearbyBancas = useMemo(
+    () => getNearbyBancas(taskerClients, bancasCoords, taskerConfig),
+    [taskerClients, bancasCoords, taskerConfig],
+  );
 
   const {
     user,
@@ -785,18 +802,9 @@ export default function PunchInOut() {
 
   // Geocerca: coordenadas de la sede y radio permitido (metros, default 200m)
   const schoolObj: School | undefined = schoolUser?.school ?? user?.school;
-  const schoolLatitude: number = Number(
-    schoolObj?.schoolLatitude ??
-      schoolObj?.latitude ??
-      schoolObj?.address?.latitude ??
-      schoolSettings?.schoolLatitude,
-  );
-  const schoolLongitude: number = Number(
-    schoolObj?.schoolLongitude ??
-      schoolObj?.longitude ??
-      schoolObj?.address?.longitude ??
-      schoolSettings?.schoolLongitude,
-  );
+  // Incluye address.location.lat/lng, donde también las lee el backend.
+  const { latitude: schoolLatitude, longitude: schoolLongitude } =
+    resolveCompanyCoordinates(schoolObj, schoolSettings);
   const geofenceRadiusMeters: number = Number(
     schoolSettings?.toleranceRadius ??
       schoolSettings?.radioPermitido ??
@@ -1827,6 +1835,14 @@ export default function PunchInOut() {
             isJornadaStartType(apiType) &&
             userRequiresJornadaForReport(allowedMenuItems, taskerConfig) &&
             userValidatesLocation(sessionUser);
+          // Bancas cercanas con las coordenadas de este ponche — salvo que
+          // vaya a Reportar (ahí ya se marca la más cercana). Un inicio "Fuera
+          // de área" no deja la jornada abierta y no redirige: sí muestra la
+          // card. Solo un setState: no agrega espera al registro.
+          const redirectsToReport =
+            reportAfterBlinkRequestedRef.current &&
+            response.data?.status !== "Fuera de área";
+          setBancasCoords(redirectsToReport ? null : coords);
         }
 
         if (response.data?.status === "Fuera de área") {
@@ -3083,6 +3099,34 @@ export default function PunchInOut() {
           </View>
         )}
 
+        {/* ── Bancas cercanas (tras ponchar) ── justo encima del Historial:
+            el auto-scroll tras ponchar es scrollToEnd y el Historial es lo
+            último de la pantalla, así la card queda a la vista con él. */}
+        {nearbyBancas.length > 0 && (
+          <View style={[styles.locationBlock, styles.bancasBlock]}>
+            <View style={styles.locationHeaderRow}>
+              <Ionicons
+                name="storefront-outline"
+                size={13}
+                color={TEXT_MUTED}
+              />
+              <Text style={styles.locationHeaderText}>Bancas cercanas</Text>
+            </View>
+            {nearbyBancas.map((banca) => (
+              <View key={banca.clientId} style={styles.bancaRow}>
+                <Text style={styles.bancaName} numberOfLines={1}>
+                  {banca.label}
+                </Text>
+                {!!banca.distanceLabel && (
+                  <Text style={styles.bancaDistance}>
+                    {banca.distanceLabel}
+                  </Text>
+                )}
+              </View>
+            ))}
+          </View>
+        )}
+
         {/* ── Registros del día ── */}
         {!isNoSchedule && (
           <View style={styles.floatCard}>
@@ -3525,6 +3569,16 @@ const styles = StyleSheet.create({
   locationAddressText: { fontSize: 13, color: TEXT_SECONDARY },
   locationStatusRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   locationStatusText: { fontSize: 12, fontWeight: "700" },
+  bancasBlock: {
+    backgroundColor: PRIMARY_TINT_50,
+    borderColor: CARD_BORDER,
+    // Suelta en el ScrollView (no dentro de una card): mismo aire que floatCard.
+    marginTop: 8,
+    marginBottom: 0,
+  },
+  bancaRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  bancaName: { flex: 1, fontSize: 13, color: TEXT_SECONDARY },
+  bancaDistance: { fontSize: 12, fontWeight: "700", color: TEXT_MUTED },
   scheduleTable: { flexDirection: "row", gap: 8 },
   scheduleTableCol: {
     flex: 1,
